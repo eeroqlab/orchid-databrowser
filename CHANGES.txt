@@ -1,0 +1,8 @@
+Changes
+=======
+
+1. The Data Browser as a package of its own, moved out of orchid (src/orchid/databrowser). The import name is
+   orchid_databrowser, the command orchid-databrowser (orchid-data still works). Copy Python opens older runs with
+   orchid_databrowser.runs.open_run and imports the processing steps from orchid_databrowser.process. xarray is now
+   listed as a dependency, since Browse's Copy Python uses it. Unchanged: the page, ~/.orchid/databrowser (stars and
+   data roots; ORCHID_HOME) and <run>/.orchid (thumbnail and Plot workspace), so everything saved so far is kept.

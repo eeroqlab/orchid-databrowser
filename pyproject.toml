@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orchid-databrowser"
+dynamic = ["version"]
+description = "Browse and plot the runs saved by orchid, in a web page on your own machine"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+authors = [
+    {name="Niyaz Beysengulov", email="nbeysengulov@eeroq.com"},
+]
+dependencies = [
+    "numpy",
+    "pyyaml",
+    "flask>=3.0",
+    "plotly>=5.0",         # its offline JavaScript bundle; the page draws with it
+    "xarray",              # Browse's Copy Python loads a readout with run.to_xarray()
+    "zarr>=3.2.1",
+    # Needs zarro 0.2.6 or newer (Vault.status, started, finished, duration, scan). Keep this line the same as
+    # orchid's: pip refuses to install two packages that ask for zarro at different URLs or tags.
+    "zarro @ git+https://github.com/eeroqlab/zarro.git",
+]
+
+[project.optional-dependencies]
+test = ["pytest", "websockets>=13"]      # websockets drives Chrome in the page tests
+
+[project.urls]
+Homepage = "https://github.com/eeroqlab/orchid-databrowser"
+
+[project.scripts]
+orchid-databrowser = "orchid_databrowser.cli:main"
+orchid-data = "orchid_databrowser.cli:main"      # the command's name while the Data Browser was part of orchid
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+orchid_databrowser = ["assets/*.html", "assets/*.css", "assets/js/*.js", "assets/js/plot/*.js", "assets/fonts/*"]
+
+[tool.setuptools_scm]
+version_file = "src/orchid_databrowser/_version.py"
+fallback_version = "0.1.0"               # outside a git checkout; in one, the version comes from the last tag
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
