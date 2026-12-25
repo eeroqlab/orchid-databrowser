@@ -62,7 +62,7 @@ def test_the_page_and_plotly_are_served(client):
 def test_a_line_run(client):
     d = describe(client, LINE)
     assert d["one_d"] and d["id"] == "0001" and d["day"] == "2026-12-03" and d["fridge"] == "iceox"
-    assert d["controllers"] == [{"id": "Vgt", "name": "Vgt", "unit": "V", "n": 201}] and d["along"] == "Vgt"
+    assert d["controllers"] == [{"id": "Vgt", "name": "Vgt", "unit": "V", "n": 201, "log": False}] and d["along"] == "Vgt"
     assert [(q["id"], q["unit"], q["color"], q["plot"]) for q in d["quantities"]] == [
         ("current", "nA", "#0072B2", True), ("phase", "deg", "#E69F00", True)]
 

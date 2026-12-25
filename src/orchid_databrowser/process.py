@@ -448,3 +448,35 @@ def map_stats(values) -> dict:
     p1, p99 = (float(t) for t in np.percentile(v, [1, 99]))
     return {"min": float(v.min()), "max": float(v.max()), "p1": p1, "p99": p99, "positive": bool(v.min() > 0),
             "auto": auto_colours(v)}
+
+
+# ── scales ───────────────────────────────────────────────────────────
+
+def log_spaced(values) -> bool:
+    """Whether coordinates are evenly spaced in log, like ``np.geomspace(1, 1e6, 50)`` or 1, 2, 5, 10, 20, 50: all
+    positive, at least four different ones over at least a factor of five, and on a straight line in log (much
+    straighter than as they are). Their order and repeats do not matter (falling, there and back). The same rule as
+    orchid's live viewer."""
+    v = np.asarray(values)
+    if v.ndim != 1 or v.size < 4 or v.dtype.kind not in "fiu":
+        return False
+    v = v.astype(np.float64)
+    if not (np.isfinite(v).all() and v.min() > 0 and v.max() >= 5 * v.min()):
+        return False
+    v = np.sort(v)
+    v = v[np.r_[True, np.diff(v) > 1e-6 * v[1:]]]                # rounding makes "the same" value slightly different
+    if v.size < 4:
+        return False
+
+    def bend(u):                                                 # the largest distance from the line between the ends
+        return float(np.abs(u - np.linspace(u[0], u[-1], u.size)).max() / (u[-1] - u[0]))
+
+    in_log = bend(np.log(v))
+    return in_log < 0.1 and in_log < bend(v) / 2
+
+
+def auto_log(values) -> bool | None:
+    """What an axis's Auto scale is: True for log, False for linear; None when there is nothing to choose, because no
+    value is above 0."""
+    v = np.asarray(values)
+    return log_spaced(v) if v.dtype.kind in "fiu" and (v > 0).any() else None

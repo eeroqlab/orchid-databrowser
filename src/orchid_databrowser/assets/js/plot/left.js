@@ -6,7 +6,7 @@ import { esc } from '../format.js';
 import { icons } from '../icons.js';
 import { openMenu } from '../menu.js';
 import { CMAP_MENU, DRAWS, PALETTE, axesOf, catalogue, cmapStops, colorOf, dimOf, dimsOf, gradient, groupOf, hiddenOf, isMap, kindOf,
-  lineStops, mapFor, mapsOf, qName, readoutGroups, subtitle } from './model.js';
+  lineStops, mapFor, mapsOf, qName, readoutGroups, scaleOf, subtitle } from './model.js';
 
 
 
@@ -14,7 +14,7 @@ import { CMAP_MENU, DRAWS, PALETTE, axesOf, catalogue, cmapStops, colorOf, dimOf
 // for 1D and 2D runs. A 1D run has Line only; its X axis also has the index toggle and ⇅ (the sweep axis on y). ──
 
 const KIND_HINT = {
-  cut: hidden => `A row of the map: follows its cursor and shows its pinned cuts and steps.${hidden.length ? ` ${hidden.join(', ')} ${hidden.length === 1 ? 'has a slider' : 'have sliders'} under the plot.` : ''}`,
+  cut: (hidden, map) => `A row of ${map}’s map: follows its cursor and shows its pinned cuts and steps.${hidden.length ? ` ${hidden.join(', ')} ${hidden.length === 1 ? 'has a slider' : 'have sliders'} under the plot.` : ''}`,
   line: () => 'On its own: a slider under the plot for each other axis. The map cursor and pins don’t touch it.',
   multi: hidden => `One line per value, coloured along the map; above 60 lines every k-th is drawn.${hidden.length ? ` ${hidden.join(', ')} ${hidden.length === 1 ? 'has a slider' : 'have sliders'} under the plot.` : ''}`,
 };
@@ -49,9 +49,19 @@ function formHtml(app) {
     `<span class="pf-name">${name}</span><span class="pf-val mono">${esc(val)}</span>${note ? `<span class="pf-note">${esc(note)}</span>` : ''}` +
     `${unit ? `<span class="pf-unit mono">${esc(unit)}</span>` : ''}${ro ? '' : `<span class="chev-r">${icons.chevDown}</span>`}</button>`;
   const axisRow = (act, name, id) => { const a = cat.byId.get(id); return row(act, name, a?.name ?? '', { unit: a?.unit || '' }); };
-  const swap = (tip = 'Swap x and y') => `<button type="button" class="key icon swap" data-act="f-swap" data-fid="f-swap" title="${tip}" aria-label="${tip}">${icons.swap}</button>`;
+  // The scale button at the end of a field, as in the live viewer: the scale in use (`Log auto`, `Linear`), with a menu.
+  // Its width never depends on what is chosen. Nothing to choose (time, an index, a waterfall): the field alone.
+  const scaled = (field, a, what) => {
+    const sc = scaleOf(cat, p, a);
+    if (!sc) return field;
+    const name = sc.log ? 'Log' : 'Linear', says = `${what} scale: ${name}${sc.auto ? ' (auto)' : ''}`;
+    return `<div class="pf-joined">${field}<button type="button" class="pf-scale${sc.choices.length < 3 ? ' short' : ''}" data-act="f-scale-${a}" data-fid="f-scale-${a}" aria-haspopup="listbox" aria-expanded="false" title="${says}" aria-label="${says}">` +
+      `<span>${name}</span>${sc.auto ? '<span class="pf-auto">auto</span>' : ''}<span class="chev-r">${icons.chevDown}</span></button></div>`;
+  };
+  // Under the axes, so that both fields have the form's full width for their scale button.
+  const swap = (tip = 'Swap x and y') => `<button type="button" class="pf-check pf-swap" data-act="f-swap" data-fid="f-swap">${icons.swap}${tip}</button>`;
   const check = (act, label, on, tip = '') => `<button type="button" class="pf-check" role="checkbox" aria-checked="${on}" data-act="${act}" data-fid="${act}"${tip ? ` title="${tip}"` : ''}><span class="idx-box">${on ? icons.check : ''}</span>${label}</button>`;
-  const seg = (label, id, opts) => `<div class="pf-field"><span class="pf-label" id="${id}">${label}</span><div class="seg" role="radiogroup" aria-labelledby="${id}">${opts}</div></div>`;
+  const seg = (label, id, opts, end = '') => `<div class="pf-field"><span class="pf-label" id="${id}">${label}</span><div class="pf-xrow"><div class="seg" role="radiogroup" aria-labelledby="${id}">${opts}</div>${end}</div></div>`;
   const colour = () => {
     const chosen = colorOf(cat, p);
     return `<div class="pf-field"><span class="pf-label" id="pf-col">Colour</span>
@@ -71,31 +81,34 @@ function formHtml(app) {
   const readout = (ro = false, note = '') => (q?.kind === 'axis'
     ? row('f-readout', 'Readout', q.name, { unit: q.unit || '', ro, note })
     : row('f-readout', 'Readout', group?.name ?? '', { unit: comps ? '' : q?.unit || '', ro, note, aria: `Readout: ${group?.name ?? ''}${note ? `, ${note}` : ''}` }));
+  const values = (...args) => scaled(readout(...args), 'y', 'Values');           // the measured values' scale (not a map's)
   const component = (ro = false) => (comps ? row('f-component', 'Component', String(q?.component ?? ''), { unit: q?.unit || '', ro }) : '');
   let fields;
   if (kind === 'cut') {
     const m = mapFor(cat, s.plots, p), mi = s.plots.indexOf(m);
     const along = [m.x, m.y].map(d => `<button type="button" class="seg-opt mono${p.x === d ? ' on' : ''}" role="radio" aria-checked="${p.x === d}" data-act="f-along" data-along="${esc(d)}" data-fid="f-along-${esc(d)}">${esc(qName(cat, d))}</button>`).join('');
     fields = `${maps.length > 1 ? row('f-map', 'Map', `Plot ${mi + 1}`, { unit: qName(cat, m.z) }) : ''}
-      ${readout(true, `from Plot ${mi + 1}`)}
+      ${values(true, `from Plot ${mi + 1}`)}
       ${component(true)}
-      ${seg('Along', 'pf-along', along)}
-      <p class="note pf-hint">${esc(KIND_HINT.cut(hiddenOf(cat, p, s.plots)))}</p>
+      ${seg('Along', 'pf-along', along, scaled('', 'x', 'X axis'))}
+      <p class="note pf-hint">${esc(KIND_HINT.cut(hiddenOf(cat, p, s.plots), `Plot ${mi + 1}`))}</p>
       ${colour()}`;
   } else {
-    const head = `${readout()}${component()}`;
+    const head = `${kind === 'heat' ? readout() : values()}${component()}`;
     if (kind === 'heat') {
       fields = `${head}
-        <div class="pf-xrow">${axisRow('f-x', 'X axis', p.x)}${swap()}</div>
-        ${axisRow('f-y', 'Y axis', p.y)}
+        ${scaled(axisRow('f-x', 'X axis', p.x), 'x', 'X axis')}
+        ${scaled(axisRow('f-y', 'Y axis', p.y), 'y', 'Y axis')}
+        ${swap()}
         ${cmapField(cmapStops(p.cmap || 'auto', p.rev))}`;
     } else if (kind === 'multi') {
       // the live plotter's Multi-line: X axis, One line per, Colours, Lines (waterfall and its spacing)
       const wf = !!p.waterfall;
       const unit = q?.unit ? ` <span class="muted mono">${esc(q.unit)}</span>` : '';
       fields = `${head}
-        <div class="pf-xrow">${axisRow('f-x', 'X axis', p.x)}${swap('Swap x and one line per')}</div>
+        ${scaled(axisRow('f-x', 'X axis', p.x), 'x', 'X axis')}
         ${axisRow('f-per', 'One line per', p.per)}
+        ${swap('Swap x and one line per')}
         ${cmapField(lineStops(cat, p))}
         <div class="pf-field"><span class="pf-label">Lines</span><div class="pf-xrow">
           <button type="button" class="key index${wf ? ' pressed' : ''}" data-act="f-waterfall" data-fid="f-waterfall" aria-pressed="${wf}" title="Lift each line by its place along ${esc(qName(cat, p.per))}"><span class="idx-box">${wf ? icons.check : ''}</span>waterfall</button>
@@ -107,7 +120,8 @@ function formHtml(app) {
       const xRow = p.index ? row('f-x', 'X axis', 'index', { ro: true, aria: 'X axis: index' }) : row('f-x', 'X axis', xq?.name ?? '', { unit: xq?.unit || '' });
       // P6: 1D "Plot against index" is a checkbox row under X axis, so the X axis row has the full width
       fields = `${head}
-        <div class="pf-xrow">${xRow}${one || !dimOf(cat, p.x) ? swap() : ''}</div>
+        ${scaled(xRow, 'x', 'X axis')}
+        ${one || !dimOf(cat, p.x) ? swap() : ''}
         ${one ? check('f-index', 'Plot against index', !!p.index, 'Plot against the point number') : `<p class="note pf-hint">${esc(KIND_HINT.line())}</p>`}
         ${colour()}`;
     }
@@ -188,6 +202,14 @@ function cmapMenu(app, anchor) {
     title: multi && k === 'auto' ? 'The readout’s colour, light to dark' : tip || '',
     html: `<span class="menu-text">${t}</span><i class="cmap-snip" style="background:${gradient(stops(k))}"></i>` }));
   openMenu(anchor, items, { label: 'Colours', field: true, cls: 'menu-cmap', onPick: v => app.formChange('cmap', v) });
+}
+
+// The scale menu: Auto (with what it comes to), Linear, Log.
+function scaleMenu(app, anchor, a) {
+  const sc = scaleOf(app.cat, app.s.plots[app.ui.form.target], a);
+  const items = sc.choices.map(k => ({ value: k, current: k === sc.chosen,
+    html: `<span>${{ auto: 'Auto', linear: 'Linear', log: 'Log' }[k]}</span>${k === 'auto' ? `<span class="opt-hint">${sc.hint}</span>` : ''}` }));
+  openMenu(anchor, items, { label: 'Scale', align: 'right', cls: 'menu-scale', onPick: v => app.formChange(`scale_${a}`, v) });
 }
 
 export function renderLeft(el, app) {
@@ -276,6 +298,7 @@ export function wireLeft(el, app) {
     else if (act === 'f-y') (app.run.two_d ? axisMenu2d : axisMenu)(app, b, 'y');
     else if (act === 'f-x') (app.run.two_d ? axisMenu2d : axisMenu)(app, b, 'x');
     else if (act === 'f-z') axisMenu2d(app, b, 'z');
+    else if (act === 'f-scale-x' || act === 'f-scale-y') scaleMenu(app, b, act.at(-1));
     else if (act === 'f-per') axisMenu2d(app, b, 'per');
     else if (act === 'f-waterfall') app.formChange('waterfall');
     else if (act === 'f-type') app.formChange('type', b.dataset.type);

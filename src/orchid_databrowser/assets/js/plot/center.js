@@ -7,8 +7,8 @@ import { icons } from '../icons.js';
 import { openMenu } from '../menu.js';
 import { STRIP_SPACE, drawLanes, drawStrip, evPoint, eventsCsv, exportSvg, hostRoom, isTimePlot, laneHost, wireStrip } from './events.js';
 import { drawTicks, laneHtml, wireLanes } from './lane.js';
-import { MAP_MARGIN, barHtml, edges, mapOverlay, paintMap, placeStepsChip, wireMap } from './map.js';
-import { MAX_LINES, RAW, atIndex, lineRows, colorOf, colourScale, dimOf, drawMode, fmtNum, gradient, hiddenOf, isAxis, lineStops, mapFor, mapsOf, nearestIndex, partsOf,
+import { MAP_MARGIN, barHtml, edges, mapOverlay, paintMap, placeStepsChip, places, wireMap } from './map.js';
+import { MAX_LINES, RAW, atIndex, lineRows, colorOf, colourScale, dimOf, drawMode, fmtNum, gradient, hiddenOf, isAxis, isLog, lineStops, mapFor, mapsOf, nearestIndex, partsOf,
   stackText, stopAt, xKey } from './model.js';
 
 const S = (c, r, cs = 1, rs = 1) => [c, r, cs, rs];
@@ -140,7 +140,7 @@ export class Center {
       c.i = i;
       const range = p.type === 'heat' ? `<button type="button" class="key pc-range" data-act="range" data-i="${i}" data-fid="range:${p.id}" aria-haspopup="menu" aria-expanded="false" title="Colour range"><span>${esc(this.rangeLabel(c, p))}</span>${icons.chevDown}</button>` : '';
       const legend = p.type === 'multi' || isStacked(this.app.cat, p.x) ? '<span class="pc-legend mono"></span>' : '';
-      c.title.innerHTML = `<span>Plot ${i + 1}</span>${legend}${range}`;
+      c.title.innerHTML = `<span>Plot ${i + 1}</span>${legend}<span class="pc-hid mono">${c.hidText || ''}</span>${range}`;
       c.card.classList.toggle('sel', i === s.sel);
       c.card.classList.toggle('outline', s.outline !== false);
       c.card.setAttribute('aria-label', `Plot ${i + 1}`);
@@ -322,16 +322,17 @@ export class Center {
     const { s, data } = this.app;
     c.Z = data.arrays[e.z]; c.R = data.arrays[e.raw]; c.XS = data.arrays[e.xs]; c.YS = data.arrays[e.ys];
     c.nx = e.nx; c.ny = e.ny;
-    const ex = edges(c.XS), ey = edges(c.YS);
-    const xr = s.zoom[p.x] || [ex.lo, ex.hi], yr = s.yzoom[p.id] || [ey.lo, ey.hi];
-    const cat = this.app.cat;
+    const cat = this.app.cat, lx = isLog(cat, p, 'x'), ly = isLog(cat, p, 'y');
+    const U = places(c.XS, lx), V = places(c.YS, ly), ex = edges(U), ey = edges(V);
+    const xr = toAxis(s.zoom[p.x], lx, c.XS) || [ex.lo, ex.hi], yr = toAxis(s.yzoom[p.id], ly, c.YS) || [ey.lo, ey.hi];
+    this.hiddenNote(c, [[lx ? missing(U) : 0, 'column'], [ly ? missing(V) : 0, 'row']]);
     const M = this.topped(MAP_MARGIN, p), sp = this.stackFirst(c, p.x, p.y, M, xr, yr);
     c.baseB = MAP_MARGIN.b;
-    const axis = (name, unit, r, d, ticks) => ({ title: { text: titleOf(cat, d, name, unit), font: AXIS_FONT, standoff: 8 }, showgrid: false, zeroline: false,
+    const axis = (name, unit, r, d, log, ticks) => ({ type: log ? 'log' : 'linear', title: { text: titleOf(cat, d, name, unit), font: AXIS_FONT, standoff: 8 }, showgrid: false, zeroline: false,
       showline: false, ticks: '', tickfont: TICK_FONT, automargin: false, range: r, autorange: false, ...ticks });
     const layout = { margin: M, paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: AXIS_FONT, showlegend: false, hovermode: false,
-      dragmode: 'zoom', xaxis: { ...axis(e.x_label, e.x_unit, xr, p.x, sp.x), ...this.xRoom(p) }, yaxis: axis(e.y_label, e.y_unit, yr, p.y, sp.y), shapes: sp.shapes };
-    const trace = { type: 'scatter', x: [ex.lo, ex.hi], y: [ey.lo, ey.hi], mode: 'markers', marker: { opacity: 0 }, hoverinfo: 'skip' };
+      dragmode: 'zoom', xaxis: { ...axis(e.x_label, e.x_unit, xr, p.x, lx, sp.x), ...this.xRoom(p) }, yaxis: { ...axis(e.y_label, e.y_unit, yr, p.y, ly, sp.y), nticks: ly ? logTicks(c) : 0 }, shapes: sp.shapes };
+    const trace = { type: 'scatter', x: fromAxis([ex.lo, ex.hi], lx), y: fromAxis([ey.lo, ey.hi], ly), mode: 'markers', marker: { opacity: 0 }, hoverinfo: 'skip' };
     this.guard = true;
     window.Plotly.react(c.gd, [trace], layout, { displayModeBar: false, doubleClick: false, responsive: true, scrollZoom: false, showTips: false });
     this.guard = false;
@@ -340,6 +341,14 @@ export class Center {
     mapOverlay(this, c);
     const key = c.title.querySelector('.pc-range span');
     if (key) key.textContent = this.rangeLabel(c, p);
+  }
+
+  // Beside the plot's name: how much of it a log scale leaves out (`3 points ≤ 0 hidden`); nothing when that's none.
+  hiddenNote(c, counts) {
+    c.hidText = counts.filter(([n]) => n).map(([n, what]) => `${n} ${what}${n === 1 ? '' : 's'}`).join(', ');
+    if (c.hidText) c.hidText += ' ≤ 0 hidden';
+    const el = c.title.querySelector('.pc-hid');
+    if (el && el.textContent !== c.hidText) el.textContent = c.hidText;
   }
 
   // A cut's lines from its plane: the row (or column) at the map cursor, and one per pin in its direction.
@@ -407,7 +416,7 @@ export class Center {
     s.plots.forEach((p, i) => {
       const c = this.cards.get(p.id), e = data.byId.get(p.id);
       if (!c) return;
-      if (!e || !e.ok) { window.Plotly.purge(c.gd); c.drawn = false; c.entry = null; c.bg.hidden = c.frame.hidden = true; c.layer.innerHTML = `<div class="pc-why">${esc(e?.why || 'Waiting for data…')}</div>`; return; }
+      if (!e || !e.ok) { window.Plotly.purge(c.gd); c.drawn = false; c.entry = null; this.hiddenNote(c, []); c.bg.hidden = c.frame.hidden = true; c.layer.innerHTML = `<div class="pc-why">${esc(e?.why || 'Waiting for data…')}</div>`; return; }
       c.entry = e;
       if (e.type === 'heat') { this.drawHeat(c, p, e); return; }
       c.canvas.hidden = c.cbar.hidden = true;
@@ -460,20 +469,23 @@ export class Center {
         }
         this.legend(c, stops, partsOf(cat, p.x)[0], nOut > 1 ? '' : null);
       } else traces.push(tr(Y, col, 2, 5));
-      const xk = xKey(p);
+      const xk = xKey(p), lx = isLog(cat, p, 'x'), ly = isLog(cat, p, 'y');
+      this.hiddenNote(c, [[belowZero(X, [Y], lx, ly), 'point']]);
       const sweepAxis = !p.index && isAxis(cat, p.x) && p.x !== 'time';
-      let xr = s.zoom[xk] || null;
-      if (!xr && sweepAxis) xr = finiteRange(X);
+      let xr = toAxis(s.zoom[xk], lx, X);
+      if (!xr && sweepAxis) xr = finiteRange(places(X, lx));
       if (!xr && p.index) xr = [0, Math.max(1, X.length - 1)];
-      const yr = s.yzoom[p.id] || (e.type === 'cut' ? (s.raw && e.has_steps && !e.unit_changed ? e.y_range_raw : e.y_range) : e.y_range) || null;
+      const behind = s.raw && e.has_steps && !e.unit_changed;
+      const yr = toAxis(s.yzoom[p.id], ly, Y) || (e.type === 'cut' ? (ly ? logRange(data.arrays[e.z], behind ? data.arrays[e.raw] : null) : behind ? e.y_range_raw : e.y_range)
+        : e.y_range && ly ? logRange(Y) : e.y_range) || null;
       const M = this.topped({ l: 64, r: 12, t: 8, b: 42 }, p), sp = this.stackFirst(c, p.x, null, M, xr, null);
       c.baseB = 42;
       const layout = {
         margin: M, paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: AXIS_FONT,
         showlegend: false, hovermode: false, dragmode: 'zoom',
-        xaxis: { title: { text: titleOf(cat, p.x, e.x_label, e.x_unit), font: AXIS_FONT, standoff: 8 }, gridcolor: GRID, zeroline: false, showline: false,
+        xaxis: { type: lx ? 'log' : 'linear', title: { text: titleOf(cat, p.x, e.x_label, e.x_unit), font: AXIS_FONT, standoff: 8 }, gridcolor: GRID, zeroline: false, showline: false,
           ticks: '', tickfont: TICK_FONT, automargin: false, ...(xr ? { range: xr, autorange: false } : { autorange: true }), ...sp.x, ...this.xRoom(p) },
-        yaxis: { title: { text: axisTitle(e.y_label, e.y_unit), font: AXIS_FONT, standoff: 8 }, gridcolor: GRID, zeroline: false, showline: false,
+        yaxis: { type: ly ? 'log' : 'linear', nticks: ly ? logTicks(c) : 0, title: { text: axisTitle(e.y_label, e.y_unit), font: AXIS_FONT, standoff: 8 }, gridcolor: GRID, zeroline: false, showline: false,
           ticks: '', tickfont: TICK_FONT, automargin: false, ...(yr ? { range: yr, autorange: false } : { autorange: true }) },
         shapes: sp.shapes,
       };
@@ -502,23 +514,25 @@ export class Center {
     c.X = X; c.Y = null; c.pinYs = []; c.step = step;
     const type = X.length * c.rows.length > GL_ABOVE ? 'scattergl' : 'scatter';
     const traces = c.rows.map(q => ({ type, x: X, y: step ? q.y.map(v => v + q.off) : q.y, mode: 'lines', line: { color: q.c, width: 1.5 }, connectgaps: false, hoverinfo: 'skip' }));
-    let yr = s.yzoom[p.id] || null;
+    const lx = isLog(cat, p, 'x'), ly = isLog(cat, p, 'y');
+    this.hiddenNote(c, [[belowZero(X, c.rows.map(q => q.y), lx, ly), 'point']]);
+    let yr = toAxis(s.yzoom[p.id], ly, P);
     if (!yr && step) {                                                  // the lifted lines' own range
       let a = Infinity, b = -Infinity;
       for (const q of c.rows) for (const v of q.y) if (Number.isFinite(v)) { a = Math.min(a, v + q.off); b = Math.max(b, v + q.off); }
       if (a < b) yr = [a - (b - a) * 0.04, b + (b - a) * 0.04];
     }
-    if (!yr && !step) yr = e.y_range;
-    const xr = s.zoom[xKey(p)] || finiteRange(X);
+    if (!yr && !step) yr = ly ? logRange(P) : e.y_range;
+    const xr = toAxis(s.zoom[xKey(p)], lx, X) || finiteRange(places(X, lx));
     const per = dimOf(cat, p.per);
     const title = step ? `${axisTitle(e.y_label, e.y_unit)} · +${esc(fmtNum(step, 3))}${e.y_unit ? ` ${esc(e.y_unit)}` : ''} per ${esc(per?.name || p.per)} step` : axisTitle(e.y_label, e.y_unit);
     c.baseB = 42;
     const layout = {
       margin: this.topped({ l: 64, r: 12, t: 8, b: 42 }, p), paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: AXIS_FONT,
       showlegend: false, hovermode: false, dragmode: 'zoom',
-      xaxis: { title: { text: axisTitle(e.x_label, e.x_unit), font: AXIS_FONT, standoff: 8 }, gridcolor: GRID, zeroline: false, showline: false,
+      xaxis: { type: lx ? 'log' : 'linear', title: { text: axisTitle(e.x_label, e.x_unit), font: AXIS_FONT, standoff: 8 }, gridcolor: GRID, zeroline: false, showline: false,
         ticks: '', tickfont: TICK_FONT, automargin: false, ...(xr ? { range: xr, autorange: false } : { autorange: true }), ...this.xRoom(p) },
-      yaxis: { title: { text: title, font: AXIS_FONT, standoff: 8 }, gridcolor: GRID, zeroline: false, showline: false, showticklabels: !step,
+      yaxis: { type: ly ? 'log' : 'linear', nticks: ly ? logTicks(c) : 0, title: { text: title, font: AXIS_FONT, standoff: 8 }, gridcolor: GRID, zeroline: false, showline: false, showticklabels: !step,
         ticks: '', tickfont: TICK_FONT, automargin: false, ...(yr ? { range: yr, autorange: false } : { autorange: true }) },
     };
     this.legend(c, stops, p.per, stride > 1 ? `every ${ordinal(stride)} ${per?.name || p.per}` : '', [lo, hi]);
@@ -547,7 +561,7 @@ export class Center {
     for (const q of c.rows) {
       const v = q.y[k];
       if (!Number.isFinite(v)) continue;
-      const d = Math.abs(ya.l2p(v + q.off) - ly);
+      const d = Math.abs(ya.d2p(v + q.off) - ly);
       if (d < bd) { bd = d; best = q.r; }
     }
     return best;
@@ -569,15 +583,15 @@ export class Center {
     const box = `left:${L}px;top:${T}px;width:${W}px;height:${H}px`;
     c.bg.style.cssText = box; c.frame.style.cssText = box;
     c.bg.hidden = c.frame.hidden = false;
-    const px = v => xa.l2p(v), py = v => ya.l2p(v);
+    const px = v => xa.d2p(v), py = v => ya.d2p(v);        // undefined for 0 or less on a log axis: not drawn
     const p = s.plots[c.i];
     const col = colorOf(cat, p);
     let html = '';
     // Hatching: the part of the sweep axis not measured yet.
     const status = data.status;
     if (!this.app.run.two_d && status === null && data.total && !p.index && isAxis(cat, p.x) && data.written < c.X.length) {
-      const from = data.written > 0 ? px(c.X[data.written - 1]) : px(c.X[0]);
-      const to = px(c.X[c.X.length - 1]);
+      const from = px(c.X[Math.max(0, data.written - 1)]) ?? 0;
+      const to = px(c.X[c.X.length - 1]) ?? 0;
       const a = Math.max(0, Math.min(from, to)), b = Math.min(W, Math.max(from, to));
       if (b > a) html += `<div class="hatch" style="left:${a}px;width:${b - a}px"></div>`;
     }
@@ -592,7 +606,7 @@ export class Center {
       const xv = c.X[k], v = row.y[k], x = px(xv), y = py(v + row.off);
       if (x >= 0 && x <= W) html += `<div class="cur-line" style="left:${x}px"></div>`;
       if (Number.isFinite(v) && x >= -4 && x <= W + 4 && y >= -4 && y <= H + 4) html += `<div class="cur-dot" style="left:${x}px;top:${y}px;background:${row.c}"></div>`;
-      html += `<div class="chip-x mono" style="left:${Math.max(0, Math.min(W, x))}px">${esc(xText(xv))}</div>`;
+      html += `<div class="chip-x mono" style="left:${Math.max(0, Math.min(W, x ?? 0))}px">${esc(xText(xv))}</div>`;
       const per = this.app.cat.byId.get(p.per);
       html += `<div class="chip-v mono"><span class="chip-part"><i style="background:${row.c}"></i>${esc(per.name)} ${esc(fmtNum(per.values[row.r]))}${per.unit ? ` ${esc(per.unit)}` : ''}</span><span class="chip-part">${Number.isFinite(v) ? `${esc(fmtNum(v))}${e.y_unit ? ` ${esc(e.y_unit)}` : ''}` : '—'}</span></div>`;
     } else if (c.rows) {
@@ -612,7 +626,7 @@ export class Center {
           const y = py(q.y[k]);
           if (x >= -4 && x <= W + 4 && y >= -4 && y <= H + 4) html += `<div class="cur-dot" style="left:${x}px;top:${y}px;background:${q.c}"></div>`;
         }
-        html += `<div class="chip-x mono" style="left:${Math.max(0, Math.min(W, x))}px">${esc(xText(xv))}</div>`;
+        html += `<div class="chip-x mono" style="left:${Math.max(0, Math.min(W, x ?? 0))}px">${esc(xText(xv))}</div>`;
       }
       const val = v => (Number.isFinite(v) ? `${fmtNum(v)}${e.y_unit ? ` ${esc(e.y_unit)}` : ''}` : '—');
       if (lines.length) html += `<div class="chip-v mono">${lines.map(q => `<span class="chip-part"><i style="background:${q.c}"></i>${val(q.y[k])}</span>`).join('')}</div>`;
@@ -683,8 +697,9 @@ export class Center {
         const p = app.s.plots[c.i];
         const xr = ev['xaxis.range[0]'] !== undefined ? [ev['xaxis.range[0]'], ev['xaxis.range[1]']] : ev['xaxis.range'];
         const yr = ev['yaxis.range[0]'] !== undefined ? [ev['yaxis.range[0]'], ev['yaxis.range[1]']] : ev['yaxis.range'];
-        if (xr) app.zoomTo(xKey(p), xr);
-        if (yr) app.s.yzoom[p.id] = yr;
+        if (xr && String(xr) === c.linked) return;            // applyZoom's own: not a zoom to pass on
+        if (xr) app.zoomTo(xKey(p), fromAxis(xr, isLog(app.cat, p, 'x')));       // zooms are kept as values
+        if (yr) app.s.yzoom[p.id] = fromAxis(yr, isLog(app.cat, p, 'y'));
         if (c.kind === 'heat') paintMap(c, p);
         this.overlay(c);
       });
@@ -717,14 +732,17 @@ export class Center {
     window.Plotly.relayout(c.gd, upd);
   }
 
-  // Apply an x range to every plot with this x key (linked zoom), except the one it came from.
-  applyZoom(key, range) {
+  // Apply an x range (values) to every plot with this x key (linked zoom), except the one it came from. One may be
+  // linear while another is log.
+  applyZoom(key, values) {
     if (!window.Plotly) return;
     this.guard = true;
     for (const c of this.cards.values()) {
       const p = this.app.s.plots[c.i];
       if (!p || !c.drawn || xKey(p) !== key) continue;
+      const range = toAxis(values, isLog(this.app.cat, p, 'x'), c.kind === 'heat' ? c.XS : c.X);
       const cur = c.gd._fullLayout?.xaxis?.range;
+      c.linked = range ? String(range) : null;           // Plotly tells of it later: see the hook
       if (cur && range && Math.abs(cur[0] - range[0]) < 1e-12 && Math.abs(cur[1] - range[1]) < 1e-12) continue;
       window.Plotly.relayout(c.gd, range ? { 'xaxis.range': range, 'xaxis.autorange': false } : { 'xaxis.autorange': true });
     }
@@ -740,16 +758,16 @@ export class Center {
     const X = c.X, Y = c.Y || c.rows?.[0]?.y, cut = c.entry.type === 'cut' || !!c.rows;
     let best = null, bd = Infinity;
     if (c.entry.sweep_x) {
-      const xv = xa.p2l(lx);
+      const log = xa.type === 'log', at = v => (log ? Math.log(v) : v), xv = at(xa.p2d(lx));
       for (let i = 0; i < X.length; i++) {                 // a cut by x alone: its live line is empty off the map
         if ((!cut && !Number.isFinite(Y[i])) || !Number.isFinite(X[i])) continue;
-        const d = Math.abs(X[i] - xv);
+        const d = Math.abs(at(X[i]) - xv);
         if (d < bd) { bd = d; best = i; }
       }
     } else {
       for (let i = 0; i < X.length; i++) {
         if (!Number.isFinite(Y[i]) || !Number.isFinite(X[i])) continue;
-        const dx = xa.l2p(X[i]) - lx, dy = ya.l2p(Y[i]) - ly, d = dx * dx + dy * dy;
+        const dx = xa.d2p(X[i]) - lx, dy = ya.d2p(Y[i]) - ly, d = dx * dx + dy * dy;
         if (d < bd) { bd = d; best = i; }
       }
     }
@@ -911,6 +929,52 @@ function finiteRange(a) {
   let lo = Infinity, hi = -Infinity;
   for (const v of a) if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
   return lo < hi ? [lo, hi] : null;
+}
+
+// ── log axes: Plotly takes and gives their ranges in log10; the page keeps values ──
+
+const fromAxis = (range, log) => (log ? range.map(v => 10 ** v) : range);
+
+// A range of values as Plotly's axis takes it, or null for none. A log axis starts at the smallest positive value
+// (of `values`) when the range starts at or below 0, as one zoomed on a linear plot can.
+function toAxis(range, log, values) {
+  if (!range) return null;
+  if (!log) return range;
+  const hi = Math.max(...range);
+  if (!(hi > 0)) return null;
+  const lo = positiveSpan(values)?.[0];
+  return range.map(v => Math.log10(v > 0 ? v : lo < hi ? lo : hi / 10));
+}
+
+// The smallest and largest positive value of an array, kept for the next draw (a cut asks at every cursor move).
+const spans = new WeakMap();
+function positiveSpan(a) {
+  if (!spans.has(a)) {
+    let lo = Infinity, hi = 0;
+    for (const v of a) if (v > 0 && v < Infinity) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    spans.set(a, hi > 0 ? [lo, hi] : null);
+  }
+  return spans.get(a);
+}
+
+// A log axis's range over the positive values of some arrays, with the margin linear ranges have.
+function logRange(...arrays) {
+  const all = arrays.filter(Boolean).map(positiveSpan).filter(Boolean).flat();
+  if (!all.length) return null;
+  const lo = Math.log10(Math.min(...all)), hi = Math.log10(Math.max(...all)), pad = (hi - lo) * 0.06 || 0.1;
+  return [lo - pad, hi + pad];
+}
+
+// Fewer labels on a log y axis than Plotly's own, which puts 6, 7, 8, 9 over each other at about two decades.
+const logTicks = c => Math.max(4, Math.round(c.area.clientHeight / 70));
+
+const missing = places => places.reduce((n, v) => n + !Number.isFinite(v), 0);
+
+// How many measured points of some lines a log scale can't show.
+function belowZero(X, lines, lx, ly) {
+  let n = 0;
+  if (lx || ly) for (const Y of lines) for (let i = 0; i < X.length; i++) if (Number.isFinite(X[i]) && Number.isFinite(Y[i]) && ((lx && X[i] <= 0) || (ly && Y[i] <= 0))) n++;
+  return n;
 }
 
 const axisTitle = (name, unit) => esc(unit ? `${name} (${unit})` : name);

@@ -163,6 +163,8 @@ def describe_run(run, rel: str) -> dict:
            "fridge": parts[-2] if len(parts) > 2 else None, "kind": run.kind, "name": run.name, "status": run.status,
            "written": written, "total": total, **info, "quantities": quantities(run), "two_d": False,
            "note": None if info["one_d"] else _nothing(run)}
+    for c in info["controllers"]:                      # what Auto comes to on an axis; None: no scale to choose
+        c["log"] = None if c["id"] == TIME else process.auto_log(run.axes[c["id"]].values)
     if plot2d.is_two_d(run):
         out.update(plot2d.describe(run), one_d=False, note=None)
     elif out["one_d"] and not any(q["plot"] for q in out["quantities"]):

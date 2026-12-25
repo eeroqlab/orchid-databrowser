@@ -14,7 +14,8 @@ Lines have at most 120 points and maps at most 48 × 64 cells. Values are scaled
 between their 1st and 99th percentile; unwritten points are -1. The result, with the written fraction
 and the size on disk, goes to ``<run>/.orchid/preview.json`` and is computed again when
 ``vault.zarr/zarr.json`` or ``metadata.yaml`` changes, or after a few seconds for a run with no
-``status`` yet (its data changes without either file changing). A folder that can't be written keeps
+``status`` yet (its data changes without either file changing). One made before the reader knew
+``vault_layout: 3`` (no ``reader`` in it) is made again if that reader misread the run. A folder that can't be written keeps
 its thumbnail in memory.
 """
 
@@ -31,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .runs import open_run
+from .runs import VAULT_LAYOUT, open_run, was_swapped
 from . import process
 from .plotdata import spec_thumb
 
@@ -323,7 +324,7 @@ def compute(run_dir: str, spec: dict | None = None) -> dict:
     previous = read_cache(run_dir) or {}
     if spec is None:
         spec = previous.get("spec") if isinstance(previous.get("spec"), dict) else None
-    record = {"version": VERSION, "made_from": stamp, "made_at": time.time(), "size": size_on_disk(run_dir)}
+    record = {"version": VERSION, "reader": VAULT_LAYOUT, "made_from": stamp, "made_at": time.time(), "size": size_on_disk(run_dir)}
     if spec:
         record["spec"] = spec
     try:
@@ -371,6 +372,16 @@ def fresh(record: dict | None, run_dir: str) -> bool:
     return True
 
 
+def misread(record: dict, run_dir: str) -> bool:
+    """Whether a cached thumbnail shows a snake + ``reverse=True`` run as the reader before layout 3 misread it."""
+    if "reader" in record:
+        return False
+    try:
+        return was_swapped(run_dir)
+    except Exception:                             # noqa: BLE001 - a run that can't be opened keeps what it has
+        return False
+
+
 # ── the queue ────────────────────────────────────────────────────────
 
 class ThumbQueue:
@@ -409,7 +420,7 @@ class ThumbQueue:
         if fresh(record, run_dir):
             return record
         record = read_cache(run_dir)
-        if fresh(record, run_dir):
+        if fresh(record, run_dir) and not misread(record, run_dir):       # once per run: then it's in memory
             self._memory[run_dir] = record
             return record
         return None

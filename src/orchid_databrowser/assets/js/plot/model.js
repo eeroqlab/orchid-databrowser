@@ -40,8 +40,8 @@ const cats = new WeakMap();
 export function catalogue(run) {
   if (cats.has(run)) return cats.get(run);
   const axis = run.two_d
-    ? run.dims.map(d => ({ id: d.id, name: d.name, unit: d.unit, kind: 'axis', color: '#181817', plot: true, values: d.values, n: d.n }))
-    : run.controllers.map(c => ({ id: c.id, name: c.name, unit: c.unit, kind: 'axis', color: '#181817', plot: true }));
+    ? run.dims.map(d => ({ id: d.id, name: d.name, unit: d.unit, kind: 'axis', color: '#181817', plot: true, values: d.values, n: d.n, log: d.log }))
+    : run.controllers.map(c => ({ id: c.id, name: c.name, unit: c.unit, kind: 'axis', color: '#181817', plot: true, log: c.log }));
   const stacks = (run.stacks || []).map(d => ({ id: d.id, name: d.name, unit: null, kind: 'axis', stack: true, parts: d.parts,
     color: '#181817', plot: true, n: d.n, values: Float64Array.from({ length: d.n }, (_, i) => i) }));
   const readouts = run.quantities.map(q => ({ ...q, kind: 'readout' }));
@@ -53,6 +53,39 @@ export function catalogue(run) {
 
 export const qName = (cat, id) => cat.byId.get(id)?.name ?? id;
 export const isAxis = (cat, id) => cat.byId.get(id)?.kind === 'axis';
+
+// ── scales ───────────────────────────────────────────────────────────
+
+// The scales a quantity can have on an axis, the default first: Auto for coordinates (`log` from the server: what it
+// comes to), Linear for measured values; none for time, an index and a stacked axis.
+const scalesFor = q => (q?.kind !== 'axis' ? ['linear', 'log'] : typeof q.log === 'boolean' ? ['auto', 'linear', 'log'] : []);
+
+// The scale of a plot's x or y (`a`), or null when there is none to choose. `log`: how it is drawn; `scales` on the
+// plot keeps only choices that aren't the default.
+export function scaleOf(cat, p, a) {
+  const q = cat.byId.get(p[a]), choices = scalesFor(q);
+  if (!q || !choices.length || (a === 'x' ? p.index : p.type === 'multi' && p.waterfall)) return null;
+  const chosen = p.scales?.[a] || choices[0], auto = chosen === 'auto';
+  return { choices, chosen, auto, hint: q.log ? 'log' : 'linear', log: auto ? q.log : chosen === 'log' };
+}
+export const isLog = (cat, p, a) => !!scaleOf(cat, p, a)?.log;
+
+// The scales plot `d` keeps of plot `was`: a choice belongs to what the axis shows, so it follows a swap and goes
+// when something else is picked. With `was` a saved plot, its valid choices.
+export function keepScales(cat, was, d) {
+  const out = {};
+  for (const a of ['x', 'y']) {
+    const from = [a, a === 'x' ? 'y' : 'x'].find(b => was[b] === d[a]), v = from && was.scales?.[from];
+    if (scalesFor(cat.byId.get(d[a])).slice(1).includes(v)) out[a] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+// The plot after one pick in the form (`next`), with its scales.
+function rescale(cat, plot, field, value, next) {
+  const was = field === 'scale_x' || field === 'scale_y' ? { ...plot, scales: { ...plot.scales, [field.at(-1)]: value } } : plot;
+  return { ...next, scales: keepScales(cat, was, next) };          // always there, so that a plot it is assigned to loses its old ones
+}
 
 // ── plots ────────────────────────────────────────────────────────────
 
@@ -121,6 +154,10 @@ export function newPlot(run, plots) {
 // The plot's fields after one pick in the form, kept valid (polish-01 P3). Picking for one axis what the other
 // shows swaps them; the index belongs to x only, so a swap (or picking an x) turns it off.
 export function change(run, plot, field, value) {
+  return rescale(catalogue(run), plot, field, value, pick1d(run, plot, field, value));
+}
+
+function pick1d(run, plot, field, value) {
   const cat = catalogue(run);
   // The form's Readout and Component pick y: the readout's current component when it has it, else its first.
   if (field === 'readout' || field === 'component') {
@@ -374,6 +411,7 @@ export function settleCuts(run, plots, cursor = {}, gone = null) {
     const x = p.x === m.y ? m.y : m.x;
     if (p.y === m.z && p.x === x && p.map === m.id) return p;
     const d = { ...p, y: m.z, x, map: m.id, index: false, steps: [] };
+    d.scales = keepScales(cat, p, d);
     d.at = Object.fromEntries(hiddenOf(cat, d, plots).map(k => [k, Number.isInteger(p.at?.[k]) ? p.at[k] : Number.isInteger(m.at?.[k]) ? m.at[k] : atIndex(cat, d, k)]));
     return d;
   });
@@ -452,8 +490,11 @@ export function stopAt(stops, t) {
 }
 
 // The fields of a 2D plot after one pick in the form, kept valid. `cursor` as for newPlot2d.
-
 export function change2d(run, plots, plot, field, value, cursor = {}) {
+  return rescale(catalogue(run), plot, field, value, pick2d(run, plots, plot, field, value, cursor));
+}
+
+function pick2d(run, plots, plot, field, value, cursor) {
   const cat = catalogue(run);
   const others = plots.filter(p => p.id !== plot.id);
   const m = plot.cut ? mapFor(cat, plots, plot) : mapOf(cat, others);
@@ -578,9 +619,14 @@ export function pinColor(cat, plots, pins) {
   return PIN_COLORS.find(c => !used.has(c)) || PIN_COLORS[pins.length % PIN_COLORS.length];
 }
 
-// The index of the value nearest v.
-export function nearestIndex(values, v) {
+// The index of the value nearest v; `log`: nearest on a log axis (which has no place for values of 0 or less).
+export function nearestIndex(values, v, log = false) {
   let best = 0, bd = Infinity;
+  if (log) {
+    const u = Math.log(v);
+    for (let i = 0; i < values.length; i++) { const d = Math.abs(Math.log(values[i]) - u); if (d < bd) { bd = d; best = i; } }
+    return best;
+  }
   for (let i = 0; i < values.length; i++) { const d = Math.abs(values[i] - v); if (d < bd) { bd = d; best = i; } }
   return best;
 }

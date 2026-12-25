@@ -12,9 +12,19 @@ const HOT_PX = 6;
 const GUTTER = 64;
 export const MAP_MARGIN = { l: 64, r: 12 + GUTTER, t: 8, b: 42 };
 
-// The outer cell edges of a coordinate array (cells end halfway between points): [low, high], and whether the
-// points are evenly spaced.
-export function edges(v) {
+// Coordinates as places along an axis: themselves, or on a log axis their log10 (NaN for 0 or less, which it can't
+// show). Everything about cells is worked out on these, so on a log axis they end at the geometric mean.
+export const places = (v, log) => (log ? Float64Array.from(v, x => (x > 0 ? Math.log10(x) : NaN)) : v);
+
+// The outer cell edges of an axis's places (cells end halfway between points): [low, high], and whether the points
+// are evenly spaced (all of them: none left out).
+export function edges(all) {
+  const v = all.filter(Number.isFinite);
+  const e = edgesOf(v);
+  return v.length === all.length ? e : { ...e, even: false };
+}
+
+function edgesOf(v) {
   const n = v.length;
   if (!n) return { lo: 0, hi: 1, even: true, asc: true };
   if (n === 1) return { lo: v[0] - 0.5, hi: v[0] + 0.5, even: true, asc: true };
@@ -62,20 +72,23 @@ export function paintMap(c, p) {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
   g.imageSmoothingEnabled = false;
-  const ex = edges(c.XS), ey = edges(c.YS);
+  const U = places(c.XS, xa.type === 'log'), V = places(c.YS, ya.type === 'log');
+  const ex = edges(U), ey = edges(V);
   if (ex.even && ey.even) {
     const x0 = xa.l2p(ex.lo), x1 = xa.l2p(ex.hi), y0 = ya.l2p(ey.hi), y1 = ya.l2p(ey.lo);
     g.drawImage(c.img, x0, y0, x1 - x0, y1 - y0);
   } else {
     // Uneven spacing: each cell from its own edges.
-    const cx = cellEdges(c.XS), cy = cellEdges(c.YS), src = c.img.getContext('2d').getImageData(0, 0, c.nx, c.ny).data;
+    const cx = cells(U), cy = cells(V), src = c.img.getContext('2d').getImageData(0, 0, c.nx, c.ny).data;
     const xAsc = c.XS[c.nx - 1] >= c.XS[0], yAsc = c.YS[c.ny - 1] >= c.YS[0];
     for (let j = 0; j < c.ny; j++) {
-      const r = yAsc ? c.ny - 1 - j : j, ya0 = ya.l2p(cy[j]), ya1 = ya.l2p(cy[j + 1]);
+      const r = yAsc ? c.ny - 1 - j : j, ya0 = ya.l2p(cy[j][0]), ya1 = ya.l2p(cy[j][1]);
+      if (!Number.isFinite(V[j])) continue;
       for (let i = 0; i < c.nx; i++) {
+        if (!Number.isFinite(U[i])) continue;
         const q = xAsc ? i : c.nx - 1 - i, o = (r * c.nx + q) * 4;
         g.fillStyle = `rgb(${src[o]},${src[o + 1]},${src[o + 2]})`;
-        const xa0 = xa.l2p(cx[i]), xa1 = xa.l2p(cx[i + 1]);
+        const xa0 = xa.l2p(cx[i][0]), xa1 = xa.l2p(cx[i][1]);
         g.fillRect(Math.min(xa0, xa1), Math.min(ya0, ya1), Math.abs(xa1 - xa0) + 0.5, Math.abs(ya1 - ya0) + 0.5);
       }
     }
@@ -83,12 +96,16 @@ export function paintMap(c, p) {
   paintBar(c);
 }
 
-function cellEdges(v) {
-  const n = v.length, out = new Float64Array(n + 1);
-  for (let i = 1; i < n; i++) out[i] = (v[i - 1] + v[i]) / 2;
-  out[0] = n > 1 ? v[0] - (v[1] - v[0]) / 2 : v[0] - 0.5;
-  out[n] = n > 1 ? v[n - 1] + (v[n - 1] - v[n - 2]) / 2 : v[0] + 0.5;
-  return out;
+// Each cell's two edges: halfway to its neighbours, or at the end of the axis (or beside a point a log axis leaves
+// out) as far as on its other side.
+function cells(v) {
+  const half = (i, j) => (Number.isFinite(v[j]) ? (v[j] - v[i]) / 2 : NaN);
+  return Array.from(v, (x, i) => {
+    let a = half(i, i - 1), b = half(i, i + 1);
+    if (Number.isNaN(a)) a = Number.isNaN(b) ? -0.5 : -b;
+    if (Number.isNaN(b)) b = -a;
+    return [x + a, x + b];
+  });
 }
 
 // ── colour bar ───────────────────────────────────────────────────────
@@ -163,18 +180,18 @@ export function mapOverlay(center, c) {
   (p.pins || []).forEach((q, k) => {
     const hot = (c.hot && c.hot.k === k) || app.ui.pinHover === k;
     if (q.h && Number.isFinite(q[p.y])) {
-      const y = ya.l2p(c.YS[nearestIndex(c.YS, q[p.y])]);
-      html += `<i class="pin-line h${hot && (!c.hot || c.hot.dir === 'h' || app.ui.pinHover === k) ? ' hot' : ''}" style="top:${y}px;--c:${q.c}"></i>`;
+      const y = ya.d2p(c.YS[nearestIndex(c.YS, q[p.y])]);
+      if (Number.isFinite(y)) html += `<i class="pin-line h${hot && (!c.hot || c.hot.dir === 'h' || app.ui.pinHover === k) ? ' hot' : ''}" style="top:${y}px;--c:${q.c}"></i>`;
     }
     if (q.v && Number.isFinite(q[p.x])) {
-      const x = xa.l2p(c.XS[nearestIndex(c.XS, q[p.x])]);
-      html += `<i class="pin-line v${hot && (!c.hot || c.hot.dir === 'v' || app.ui.pinHover === k) ? ' hot' : ''}" style="left:${x}px;--c:${q.c}"></i>`;
+      const x = xa.d2p(c.XS[nearestIndex(c.XS, q[p.x])]);
+      if (Number.isFinite(x)) html += `<i class="pin-line v${hot && (!c.hot || c.hot.dir === 'v' || app.ui.pinHover === k) ? ' hot' : ''}" style="left:${x}px;--c:${q.c}"></i>`;
     }
   });
   const mc = app.mc;
   const i = mc.pos[p.x], j = mc.pos[p.y];
   if (s.hover && mc.on && Number.isInteger(i) && Number.isInteger(j) && i < c.nx && j < c.ny) {
-    const x = xa.l2p(c.XS[i]), y = ya.l2p(c.YS[j]);
+    const x = xa.d2p(c.XS[i]), y = ya.d2p(c.YS[j]);
     if (x >= 0 && x <= W) html += `<i class="mx-v" style="left:${x}px;background:${CROSS}"></i>`;
     if (y >= 0 && y <= H) html += `<i class="mx-h" style="top:${y}px;background:${CROSS}"></i>`;
     if (x >= -4 && x <= W + 4 && y >= -4 && y <= H + 4) html += `<i class="mx-dot" style="left:${x}px;top:${y}px"></i>`;
@@ -191,6 +208,9 @@ export function mapOverlay(center, c) {
 
 // ── pointer and keys ─────────────────────────────────────────────────
 
+// The point of an axis nearest to a pixel on it, as it is drawn.
+const under = (ax, values, px) => nearestIndex(values, ax.p2d(px), ax.type === 'log');
+
 // Where the pointer is on the map: data indices, or null outside the plot area.
 function at(c, e) {
   const fl = c.gd._fullLayout;
@@ -198,7 +218,7 @@ function at(c, e) {
   const r = c.area.getBoundingClientRect(), xa = fl.xaxis, ya = fl.yaxis;
   const lx = e.clientX - r.left - xa._offset, ly = e.clientY - r.top - ya._offset;
   if (lx < 0 || lx > xa._length || ly < 0 || ly > ya._length) return null;
-  return { lx, ly, i: nearestIndex(c.XS, xa.p2l(lx)), j: nearestIndex(c.YS, ya.p2l(ly)) };
+  return { lx, ly, i: under(xa, c.XS, lx), j: under(ya, c.YS, ly) };
 }
 
 // The pin line within 6 px of the pointer, nearest first.
@@ -206,8 +226,8 @@ function hotLine(c, p, pt) {
   const fl = c.gd._fullLayout, xa = fl.xaxis, ya = fl.yaxis;
   let best = null, bd = HOT_PX + 0.5;
   (p.pins || []).forEach((q, k) => {
-    if (q.h && Number.isFinite(q[p.y])) { const d = Math.abs(ya.l2p(c.YS[nearestIndex(c.YS, q[p.y])]) - pt.ly); if (d < bd) { bd = d; best = { k, dir: 'h' }; } }
-    if (q.v && Number.isFinite(q[p.x])) { const d = Math.abs(xa.l2p(c.XS[nearestIndex(c.XS, q[p.x])]) - pt.lx); if (d < bd) { bd = d; best = { k, dir: 'v' }; } }
+    if (q.h && Number.isFinite(q[p.y])) { const d = Math.abs(ya.d2p(c.YS[nearestIndex(c.YS, q[p.y])]) - pt.ly); if (d < bd) { bd = d; best = { k, dir: 'h' }; } }
+    if (q.v && Number.isFinite(q[p.x])) { const d = Math.abs(xa.d2p(c.XS[nearestIndex(c.XS, q[p.x])]) - pt.lx); if (d < bd) { bd = d; best = { k, dir: 'v' }; } }
   });
   return best;
 }
@@ -286,10 +306,10 @@ export function wireMap(center, c) {
     if (!q) return;
     if (d.dir === 'h') {
       const ly = Math.max(0, Math.min(fl.yaxis._length, e.clientY - r.top - fl.yaxis._offset));
-      q[p.y] = dimOf(app.cat, p.y).values[nearestIndex(c.YS, fl.yaxis.p2l(ly))];   // catalogue values: float64, as saved
+      q[p.y] = dimOf(app.cat, p.y).values[under(fl.yaxis, c.YS, ly)];   // catalogue values: float64, as saved
     } else {
       const lx = Math.max(0, Math.min(fl.xaxis._length, e.clientX - r.left - fl.xaxis._offset));
-      q[p.x] = dimOf(app.cat, p.x).values[nearestIndex(c.XS, fl.xaxis.p2l(lx))];
+      q[p.x] = dimOf(app.cat, p.x).values[under(fl.xaxis, c.XS, lx)];
     }
     app.pinsChanged(false);
   }

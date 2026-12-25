@@ -258,8 +258,39 @@ def write_sweep(run_dir: Path, x, readouts: dict, *, controller: str = "x", unit
     procedure = {"kind": "sweep", "name": name, "tags": [], "ndim": 1, "shape": [len(x)], "total_points": len(x),
                  "sweeps": [{"axis": 0, "type": "single", "controller": controller, "min": float(x[0]), "max": float(x[-1]),
                              "n": len(x), "unit": unit, "reverse": False}],
-                 "readouts": proc_readouts, "settings": {"write_mode": "pointwise", "snake": False}, "vault_layout": 2,
+                 "readouts": proc_readouts, "settings": {"write_mode": "pointwise", "snake": False}, "vault_layout": 3,
                  "started": meta["started"]}
+    (run_dir / "procedure.yaml").write_text(yaml.safe_dump(procedure, sort_keys=False))
+    (run_dir / "metadata.yaml").write_text(yaml.safe_dump(meta, sort_keys=False))
+    return run_dir
+
+
+def write_snake(run_dir: Path, outer, inner, *, layout: int = 3, written: int | None = None, fill: float = np.nan,
+                name: str = "s") -> Path:
+    """A 2-axis snake scan of ``y`` (values ``inner``) inside ``x`` (``outer``), stored as orchid's runner stored it at
+    ``layout`` (1: no ``vault_layout`` key, no ``scan``). Its readout ``n`` counts the points as they are measured, from
+    1. ``written``: the run was stopped after that many points, the others hold ``fill``."""
+    outer, inner = np.asarray(outer, dtype=np.float64), np.asarray(inner, dtype=np.float64)
+    shape = (len(outer), len(inner))
+    turned = {1: False, 2: True, 3: list(inner) != list(inner)[::-1]}[layout]
+    data = np.full(shape, fill)
+    for step in range(outer.size * inner.size if written is None else written):
+        i, j = divmod(step, inner.size)
+        data[i, inner.size - 1 - j if turned and i % 2 else j] = step + 1
+    run_dir.mkdir(parents=True)
+    group = zarr.open_group(str(run_dir / "vault.zarr"), mode="w", zarr_format=3)
+    for c, values in (("x", outer), ("y", inner)):
+        group.create_array(c, shape=values.shape, dtype="float64", dimension_names=[c])[...] = values
+    group.create_array("n", shape=shape, dtype="float64", chunks=(1, 1), fill_value=fill, dimension_names=["x", "y"])[...] = data
+    manifest = {"version": 2, "kind": "sweep", **({} if layout == 1 else {"scan": "snake" if turned else "raster"}),
+                "axes": [{"name": c, "dim": d, "unit": "V"} for d, c in enumerate("xy")],
+                "readouts": [{"name": "n", "kind": "scalar", "shape": [], "unit": None, "trailing_dims": []}]}
+    meta = {"tags": [], "status": "completed" if written is None else "stopped", "started": "2026-12-10T12:00:00-06:00"}
+    group.attrs.update({"zarro": manifest, **meta})
+    procedure = {"kind": "sweep", "name": name, "shape": list(shape), "total_points": int(np.prod(shape)),
+                 "sweeps": [{"axis": d, "type": "single", "controller": c, "n": n, "unit": "V"}
+                            for d, (c, n) in enumerate(zip("xy", shape))],
+                 "settings": {"write_mode": "pointwise", "snake": True}, **({} if layout == 1 else {"vault_layout": layout})}
     (run_dir / "procedure.yaml").write_text(yaml.safe_dump(procedure, sort_keys=False))
     (run_dir / "metadata.yaml").write_text(yaml.safe_dump(meta, sort_keys=False))
     return run_dir

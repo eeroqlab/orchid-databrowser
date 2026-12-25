@@ -88,7 +88,8 @@ fields as `metadata.yaml`, and `metadata.yaml` wins where both exist.
 ```
 
 **`zarro.scan`** (sweeps, optional): `"snake"` or `"raster"`, the order the grid was visited in. Data is stored at
-its coordinate position either way, so the viewer doesn't need it; orchid records it from zarro 0.2.6 on.
+its coordinate position either way, so the viewer doesn't need it; orchid records it from zarro 0.2.6 on. Write
+`"snake"` only if some axis runs backwards on odd rows (see **Data order** below).
 
 **`zarro.axes`:** one entry per controller. A sweep must have at least one; a monitor has `[]`.
 
@@ -144,7 +145,9 @@ This is how a running sweep shows its progress and draws only the measured part.
 the reader then falls back to checking which chunk files exist.
 
 **Data order:** every point is stored at its coordinate position, i.e. `data[i, j]` belongs to
-`Vsd[i], Vgt[j]`. That holds for snake scans too.
+`Vsd[i], Vgt[j]`. That holds for snake scans too. An axis that comes back the way it went (orchid's
+`reverse=True`: −2 … 2 … −2) is stored with the way there first on every row. A snake scan doesn't turn such an
+axis around, since it already ends where the next row starts.
 
 **Size:** a readout larger than 25 million values is listed but not plotted ("too large").
 
@@ -166,7 +169,7 @@ name: line                     # procedure name: the run's title in the list and
 started: '2026-12-06T21:52:40-06:00'   # ISO 8601, with the UTC offset; used if metadata.yaml lacks it
 fridge: iceox                  # used when the folder layout doesn't give a fridge
 total_points: 201              # sweeps: points in the grid; gives "x % written" for unfinished runs
-vault_layout: 2                # 2 = points stored at their coordinate position (write 2)
+vault_layout: 3                # how a snake scan is stored; write 3 (see below)
 sweeps:                        # sweeps: one entry per grid dimension, outer to inner
 - axis: 0
   type: single                 # one controller
@@ -197,6 +200,16 @@ settings:
 
 **The Browse card's grid text** (`Vsd 41 × Vgt 101 · snake`, `B 15 × (Vgt, Vbg) 31`) comes from `sweeps`.
 Without `sweeps`, the card shows no grid, but the run still opens.
+
+**`vault_layout`** matters only for snake scans (`settings.snake: true`):
+
+| Value | How the data is stored |
+|---|---|
+| `3` | Every point at its coordinate position; an axis that comes back always has the way there first. |
+| `2` | The same, except that an axis that comes back was also turned around on odd rows, so its two halves are swapped there. |
+| no key | In the order the points were measured, so odd rows are reversed. |
+
+The viewer puts older runs in the order of layout 3 when it reads them.
 
 Orchid's runner also writes other keys here (`hooks`, `estimated_duration_s`, `settle_time` and more).
 The viewer ignores them.
@@ -282,8 +295,9 @@ thumbnails are kept in memory and the Plot page says its workspace could not be 
 
 The viewer reads runs with `orchid_databrowser.runs.open_run`: zarro's `Vault`, plus what `procedure.yaml` adds
 (name, fridge, a structure for vaults without a manifest) and the grid order of old orchid snake runs (before
-`vault_layout: 2`, odd rows were stored reversed). A run whose vault has the manifest, and for a snake scan records
-`scan: snake`, reads the same with zarro alone (`zarro.open_vault(path)`); Copy Python then uses that.
+`vault_layout: 3`). A run reads the same with zarro alone (`zarro.open_vault(path)`) if its vault has the manifest,
+nothing has to be reordered, and `scan` is `snake` exactly when some axis runs backwards on odd rows; Copy Python
+then uses that.
 
 ## Writing a run without orchid
 
@@ -326,7 +340,7 @@ g = new_run(run, {"kind": "sweep",
 put(g, "Vgt", vgt, ["Vgt"], "V")
 put(g, "current", (1 / (1 + (vgt / 0.2) ** 2)).astype("float32"), ["Vgt"], "nA")
 write_yaml(run / "procedure.yaml", {
-    "kind": "sweep", "name": "gate_sweep", "total_points": 101, "vault_layout": 2,
+    "kind": "sweep", "name": "gate_sweep", "total_points": 101, "vault_layout": 3,
     "sweeps": [{"axis": 0, "type": "single", "controller": "Vgt", "unit": "V",
                 "min": -1.0, "max": 1.0, "n": 101}]})
 write_yaml(run / "metadata.yaml", {

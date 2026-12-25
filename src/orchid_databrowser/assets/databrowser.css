@@ -536,7 +536,7 @@ h1, h2, p { margin: 0; }
 .pf-row:hover:not(.ro) { background: #EAEAE6; }
 .pf-row.pressed { background: #E8E8E4; }
 .pf-row.ro { cursor: default; }
-/* the name's 74 px column gives way (down to the name itself) before the value is cut: on the X axis row beside ⇅ */
+/* the name's 74 px column gives way (down to the name itself) before the value is cut: beside a scale button */
 .pf-name { flex: 0 1000 74px; min-width: max-content; font-size: 13px; color: var(--muted-on-well); white-space: nowrap; }
 .pf-val { flex: 1 0.0001 auto; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pf-val:not(.mono) { font-size: 13px; }
@@ -545,10 +545,29 @@ h1, h2, p { margin: 0; }
 .pf-row .chev-r { flex: none; margin-left: 0; color: var(--muted-on-well); }
 .pf-row .cmap-snip { flex: none; }
 .pf-xrow > .pf-row { flex: 1; }
-.pf-xrow .key.swap { width: 32px; height: 32px; border-radius: 8px; }
+/* a field and its scale button ("Log auto") in one sunken row, a hairline between them */
+.pf-joined { flex: 1; min-width: 0; display: flex; }
+.pl-form > .pf-joined { flex: none; }
+.pf-joined > .pf-row { flex: 1; gap: 4px; overflow: hidden; border-radius: 8px 0 0 8px; padding: 0 4px 0 7px; }
+.pf-joined .pf-name { flex-shrink: 1e6; }                               /* its column goes first */
+.pf-joined .pf-unit { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }      /* gives way before the value */
+.pf-joined .pf-note { display: none; }                                 /* a cut's "from Plot 1": its hint says it too */
+.pf-scale { flex: none; width: 94px; box-sizing: border-box; display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 6px 0 7px;   /* fits "Linear auto": choosing never moves it */
+  border: 0; border-left: 1px solid rgba(24,24,23,.10); border-radius: 0 8px 8px 0; background: #EFEFEC;
+  box-shadow: inset 0 1px 2px rgba(24,24,23,.16), inset 0 -1px 0 rgba(255,255,255,.8), 0 1px 0 #FFFFFF;
+  color: var(--text); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.pf-scale.short { width: 64px; }                                     /* only ever Linear or Log */
+.pf-joined:has(> .pf-scale:only-child) { flex: none; margin-left: auto; }
+.pf-scale:only-child { border-left: 0; border-radius: 8px; }          /* a cut: beside Along */
+.pf-scale:hover { background: #EAEAE6; }
+.pf-scale.pressed { background: #E8E8E4; }
+.pf-scale .pf-auto, .pf-scale .chev-r { color: var(--muted-on-well); }
+.pf-scale .chev-r { margin-left: auto; }
+.menu-scale { min-width: 148px; }
 /* a checkbox row under a field: "Plot against index" (P6), "Reverse colours" */
 .pf-check { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; height: 24px; margin-top: -6px; padding: 0 6px 0 2px; border: 0; border-radius: 6px;
   background: none; font: inherit; font-size: 13px; color: var(--text); cursor: pointer; }
+.pf-swap .ic { width: 14px; height: 14px; margin: 0 1px; color: var(--muted-on-well); }
 .pf-check:hover { background: rgba(24,24,23,.04); }
 .pf-check[aria-checked="true"] .idx-box { background: var(--well); box-shadow: inset 0 1px 2px rgba(24,24,23,.14), 0 1px 0 rgba(255,255,255,.9); }
 /* Plot type (X2): one sunken track of four glyphs, the chosen one raised; its name on the label line */
@@ -561,7 +580,6 @@ h1, h2, p { margin: 0; }
 .pf-seg.on { background: #FBFBFA; color: var(--text); box-shadow: 0 0 0 .5px rgba(24,24,23,.14), 0 1px 2px rgba(24,24,23,.12); }
 .pf-seg[aria-disabled="true"] { color: #B4B4AF; cursor: not-allowed; }
 .pf-seg .glyph, .pl-tile .glyph { width: 20px; height: 20px; }
-.key.swap { width: 34px; height: 34px; flex: none; border-radius: 9px; }
 .key.index { height: 34px; padding: 0 10px 0 8px; gap: 7px; border-radius: 9px; font-size: 13px; flex: none; }
 .idx-box { width: 16px; height: 16px; border-radius: 6px; display: inline-grid; place-items: center; background: var(--key); box-shadow: var(--key-shadow); }
 .key.index.pressed .idx-box { background: var(--well); box-shadow: inset 0 1px 2px rgba(24,24,23,.14), 0 1px 0 rgba(255,255,255,.9); }
@@ -772,7 +790,8 @@ h1, h2, p { margin: 0; }
 .pin-line.h.hot { border-top: 3px solid var(--c); margin-top: -1.5px; }
 .pin-line.v.hot { border-left: 3px solid var(--c); margin-left: -1.5px; }
 .pc-legend { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; overflow: hidden; }
-.pc-legend:empty { display: none; }
+.pc-legend:empty, .pc-hid:empty { display: none; }
+.pc-hid { font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
 .pc-ramp { width: 48px; height: 6px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(24,24,23,.08); }
 .pc-range { margin-left: auto; height: 26px; padding: 0 6px 0 9px; gap: 4px; font-size: 12px; font-weight: 500; }
 .pc-range .ic { width: 12px; height: 12px; color: var(--muted); }

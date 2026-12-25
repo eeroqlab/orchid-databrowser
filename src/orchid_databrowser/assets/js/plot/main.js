@@ -8,7 +8,7 @@ import { closeMenu, menuOpen } from '../menu.js';
 import { Center, layoutById } from './center.js';
 import { renderLeft, wireLeft } from './left.js';
 import { CMAPS, MAX_PINS, apart, atIndex, catalogue, change, change2d, defaults, dimOf, dimText, dimsOf, fmtNum, hiddenOf, makeHeat, makeMulti, makePlot, mapFor, mapOf,
-  cleanSteps, nearestIndex, newId, newPlot, newPlot2d, newStep, partsOf, pinColor, qName, savedColour, settleCuts, stackAt, stackText, stepsFor, xKey } from './model.js';
+  cleanSteps, keepScales, nearestIndex, newId, newPlot, newPlot2d, newStep, partsOf, pinColor, qName, savedColour, settleCuts, stackAt, stackText, stepsFor, xKey } from './model.js';
 import { evStateIn, initEvents, isTimePlot, nearestK } from './events.js';
 import { Right, panelOf, sectionsFor } from './right.js';
 
@@ -48,10 +48,10 @@ const isOk = () => app.run.one_d || app.run.two_d;
 // A 2D plot as saved (hash and workspace.json): what the brief's model has, without the page's id. A cut names its
 // map by the map's index in `plots`.
 function plot2dOut(p, plots = app.s.plots) {
-  if (p.type === 'heat') return { type: 'heat', z: p.z, x: p.x, y: p.y, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, range: p.range, crange: p.crange, pins: p.pins || [], steps: p.steps || [] };
-  if (p.type === 'multi') return { type: 'multi', y: p.y, x: p.x, per: p.per, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, waterfall: !!p.waterfall, spacing: p.spacing ?? null, steps: p.steps || [], find: p.find || 'auto' };
+  if (p.type === 'heat') return { type: 'heat', z: p.z, x: p.x, y: p.y, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, range: p.range, crange: p.crange, pins: p.pins || [], steps: p.steps || [], scales: p.scales };
+  if (p.type === 'multi') return { type: 'multi', y: p.y, x: p.x, per: p.per, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, waterfall: !!p.waterfall, spacing: p.spacing ?? null, steps: p.steps || [], find: p.find || 'auto', scales: p.scales };
   const mi = p.cut ? plots.findIndex(q => q.id === p.map) : -1;
-  return { type: 'line', y: p.y, x: p.x, cut: !!p.cut, map: mi >= 0 ? mi : undefined, at: p.at || {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.cut ? [] : p.steps || [], find: p.find || 'auto' };
+  return { type: 'line', y: p.y, x: p.x, cut: !!p.cut, map: mi >= 0 ? mi : undefined, at: p.at || {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.cut ? [] : p.steps || [], find: p.find || 'auto', scales: p.scales };
 }
 
 // A saved 2D plot as page state, or null when it doesn't fit the run (named in `missing`). Accepts the Design's
@@ -77,6 +77,7 @@ function plot2dIn(p, missing) {
         [h.x]: pinValue(h.x, q[h.x]), [h.y]: pinValue(h.y, q[h.y]) });
     }
     h.at = fixAt(at, hiddenOf(cat, h, []));
+    h.scales = keepScales(cat, p, h);
     return h;
   }
   if (p.type === 'multi') {
@@ -85,12 +86,12 @@ function plot2dIn(p, missing) {
     if (gone.length || !cat.byId.get(p.y)?.map || !ds.includes(p.x) || !ds.includes(p.per) || p.x === p.per) { missing.push(...gone.filter(q => typeof q === 'string')); return null; }
     return makeMulti(p.y, p.x, p.per, { at, cmap: CMAPS[p.cmap] && p.cmap !== 'signed' && p.cmap !== 'mag' ? p.cmap : 'auto', rev: !!p.rev,
       waterfall: !!p.waterfall, spacing: Number.isFinite(p.spacing) && p.spacing > 0 ? p.spacing : null, steps,
-      find: ['auto', 'peak', 'dip'].includes(p.find) ? p.find : 'auto' });
+      find: ['auto', 'peak', 'dip'].includes(p.find) ? p.find : 'auto', scales: keepScales(cat, p, p) });
   }
   const gone = [p.y, p.x].filter(q => !ok(q));
   if (gone.length || dimOf(cat, p.y)) { missing.push(...gone.filter(q => typeof q === 'string')); return null; }
   const out = makePlot(p.y, p.x, { cut: !!p.cut, at, index: !!p.index, draw: ['auto', 'lines', 'points', 'both'].includes(p.draw) ? p.draw : 'auto',
-    color: savedColour(p.color), steps, find: ['auto', 'peak', 'dip'].includes(p.find) ? p.find : 'auto' });
+    color: savedColour(p.color), steps, find: ['auto', 'peak', 'dip'].includes(p.find) ? p.find : 'auto', scales: keepScales(cat, p, p) });
   if (out.cut && Number.isInteger(p.map)) out.mapAt = p.map;
   return out;
 }
@@ -123,6 +124,7 @@ function plot1dIn(p) {
   return makePlot(p.y, p.x, {
     index: p.index === true, draw: ['auto', 'lines', 'points', 'both'].includes(p.draw) ? p.draw : 'auto',
     color: savedColour(p.color), steps: savedSteps(p), find: ['auto', 'peak', 'dip'].includes(p.find) ? p.find : 'auto',
+    scales: keepScales(app.cat, p, p),
   });
 }
 
@@ -185,6 +187,7 @@ function serial(s = app.s) {
     if (p.color) o.color = p.color;
     if (p.steps?.length) o.steps = p.steps;
     if (p.find && p.find !== 'auto') o.find = p.find;
+    if (p.scales) o.scales = p.scales;
     return o;
   });
   const { yzoom, ...rest } = s;
@@ -230,7 +233,7 @@ function saveHash(now = false) {
 function workspaceOf(s) {
   return {
     version: 3,
-    plots: s.plots.map(p => (app.run.two_d ? plot2dOut(p, s.plots) : { type: 'line', y: p.y, x: p.x, cut: false, at: {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.steps || [], find: p.find || 'auto' })),
+    plots: s.plots.map(p => (app.run.two_d ? plot2dOut(p, s.plots) : { type: 'line', y: p.y, x: p.x, cut: false, at: {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.steps || [], find: p.find || 'auto', scales: p.scales })),
     layout: s.layout, hover: s.hover, outline: s.outline, raw: s.raw, panel: s.panel, sel: s.sel,
     ...(app.run.events ? { events: s.ev } : {}),                  // E5: the selected event, List/State, chips, lanes
   };
@@ -443,7 +446,7 @@ function previewKey() {
   if (!p || !isOk()) return null;
   if (!app.run.two_d) return JSON.stringify({ y: p.y, x: p.x, index: !!p.index, steps: p.steps || [] });
   const out = plot2dOut(p), map = Number.isInteger(out.map) ? plot2dOut(app.s.plots[out.map]) : null;
-  return JSON.stringify([out, map]);
+  return JSON.stringify([out, map], (k, v) => (k === 'scales' ? undefined : v));      // a thumbnail has no axes
 }
 
 function writePreview() {
@@ -508,7 +511,7 @@ app.openForm = i => {
   changed({ fetch: moved, focus: 'f-readout' });
 };
 
-const FIELDS = ['y', 'x', 'index', 'draw', 'color'];
+const FIELDS = ['y', 'x', 'index', 'draw', 'color', 'scales'];
 
 app.formChange = (field, value) => {
   const p = app.s.plots[app.ui.form.target];
@@ -520,7 +523,7 @@ app.formChange = (field, value) => {
     settle(was.type === 'heat' && p.type !== 'heat' ? was : null);     // its cuts follow a map; a map gone frees them
     const focus = document.activeElement?.dataset?.fid || 'f-readout';
     if (before === JSON.stringify(app.s.plots)) { app.focusFid(focus); return; }
-    changed({ fetch: !['color', 'draw', 'cmap', 'rev', 'waterfall', 'spacing'].includes(field), focus });
+    changed({ fetch: !['color', 'draw', 'cmap', 'rev', 'waterfall', 'spacing', 'scale_x', 'scale_y'].includes(field), focus });
     return;
   }
   const before = JSON.stringify(FIELDS.map(k => p[k]));

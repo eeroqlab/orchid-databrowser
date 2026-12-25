@@ -6,3 +6,15 @@ Changes
    orchid_databrowser.runs.open_run and imports the processing steps from orchid_databrowser.process. xarray is now
    listed as a dependency, since Browse's Copy Python uses it. Unchanged: the page, ~/.orchid/databrowser (stars and
    data roots; ORCHID_HOME) and <run>/.orchid (thumbnail and Plot workspace), so everything saved so far is kept.
+
+2. Snake scans of sweeps that come back (reverse=True) are read with the way there first on every row. Runs from
+   before orchid's vault_layout 3 had the way there and the way back swapped on odd rows, in plots, thumbnails and
+   Copy Python; they are put right when read (the files are not changed), and only their thumbnails are made again.
+   Copy Python opens them with orchid_databrowser.runs.open_run, and layout-3 runs with zarro alone.
+
+3. Log scales on the Plot page. The X axis and Y axis fields have a button with the scale in use and a menu Auto /
+   Linear / Log. Auto, the default, is log for coordinates evenly spaced in log, by the same rule as the live viewer,
+   so such runs now open on log axes. Measured values have Linear / Log on the Readout field, default Linear. Values
+   of 0 or less are left out on a log axis and counted beside the plot's name. Swap x and y moved from a key beside
+   X axis to a line of its own under the axes. Processing, measurements, Copy Python and thumbnails are unchanged.
+   Choices are saved as "scales" with each plot in workspace.json (still version 3).

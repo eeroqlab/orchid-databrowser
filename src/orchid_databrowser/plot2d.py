@@ -201,11 +201,12 @@ def fits(D: dict, q: dict, d) -> bool:
 
 
 def describe(run) -> dict:
-    """The 2D part of ``/api/plot/run``: the dimensions, the stacked axes (without their index values) and the
-    readouts."""
+    """The 2D part of ``/api/plot/run``: the dimensions (``log``: whether Auto draws them on a log scale, None when there
+    is no scale to choose, as for time and an index), the stacked axes (without their index values) and the readouts."""
     D = dims(run)
     return {"two_d": True,
             "dims": [{"id": d["id"], "name": d["name"], "unit": d["unit"], "n": d["n"],
+                      "log": None if d["source"][0] in ("time", "index") else process.auto_log(d["values"]),
                       "values": [float(v) for v in d["values"]]} for d in D.values()],
             "stacks": [{"id": d["id"], "name": d["name"], "n": d["n"], "parts": list(d["parts"])} for d in stacks(D).values()],
             "quantities": readouts(run, D)}
