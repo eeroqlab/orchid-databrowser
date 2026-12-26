@@ -8,7 +8,7 @@ import { closeMenu, menuOpen } from '../menu.js';
 import { Center, layoutById } from './center.js';
 import { renderLeft, wireLeft } from './left.js';
 import { CMAPS, MAX_PINS, apart, atIndex, catalogue, change, change2d, defaults, dimOf, dimText, dimsOf, fmtNum, hiddenOf, makeHeat, makeMulti, makePlot, mapFor, mapOf,
-  cleanSteps, foldAt, halfOf, keepDirections, keepScales, nearestIndex, onWayBack, slideText, newId, newPlot, newPlot2d, newStep, partsOf, pinColor, qName, savedColour, settleCuts, stackAt, stackText, stepsFor, xKey } from './model.js';
+  cleanSteps, foldAt, halfOf, keepDirections, keepScales, nearestIndex, slideText, newId, newPlot, newPlot2d, newStep, partsOf, pinColor, qName, savedColour, settleCuts, stackAt, stackText, stepsFor, xKey } from './model.js';
 import { evStateIn, initEvents, isTimePlot, nearestK } from './events.js';
 import { Right, panelOf, sectionsFor } from './right.js';
 
@@ -51,7 +51,7 @@ function plot2dOut(p, plots = app.s.plots) {
   if (p.type === 'heat') return { type: 'heat', z: p.z, x: p.x, y: p.y, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, range: p.range, crange: p.crange, pins: p.pins || [], steps: p.steps || [], scales: p.scales, directions: p.directions };
   if (p.type === 'multi') return { type: 'multi', y: p.y, x: p.x, per: p.per, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, waterfall: !!p.waterfall, spacing: p.spacing ?? null, steps: p.steps || [], find: p.find || 'auto', scales: p.scales };
   const mi = p.cut ? plots.findIndex(q => q.id === p.map) : -1;
-  return { type: 'line', y: p.y, x: p.x, cut: !!p.cut, map: mi >= 0 ? mi : undefined, at: p.at || {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.cut ? [] : p.steps || [], find: p.find || 'auto', scales: p.scales };
+  return { type: 'line', y: p.y, x: p.x, cut: !!p.cut, map: mi >= 0 ? mi : undefined, at: p.at || {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.cut ? [] : p.steps || [], find: p.find || 'auto', scales: p.scales, directions: p.directions };
 }
 
 // A saved 2D plot as page state, or null when it doesn't fit the run (named in `missing`). Accepts the Design's
@@ -92,7 +92,7 @@ function plot2dIn(p, missing) {
   const gone = [p.y, p.x].filter(q => !ok(q));
   if (gone.length || dimOf(cat, p.y)) { missing.push(...gone.filter(q => typeof q === 'string')); return null; }
   const out = makePlot(p.y, p.x, { cut: !!p.cut, at, index: !!p.index, draw: ['auto', 'lines', 'points', 'both'].includes(p.draw) ? p.draw : 'auto',
-    color: savedColour(p.color), steps, find: ['auto', 'peak', 'dip'].includes(p.find) ? p.find : 'auto', scales: keepScales(cat, p, p) });
+    color: savedColour(p.color), steps, find: ['auto', 'peak', 'dip'].includes(p.find) ? p.find : 'auto', scales: keepScales(cat, p, p), directions: keepDirections(cat, p, p) });
   if (out.cut && Number.isInteger(p.map)) out.mapAt = p.map;
   return out;
 }
@@ -125,7 +125,7 @@ function plot1dIn(p) {
   return makePlot(p.y, p.x, {
     index: p.index === true, draw: ['auto', 'lines', 'points', 'both'].includes(p.draw) ? p.draw : 'auto',
     color: savedColour(p.color), steps: savedSteps(p), find: ['auto', 'peak', 'dip'].includes(p.find) ? p.find : 'auto',
-    scales: keepScales(app.cat, p, p),
+    scales: keepScales(app.cat, p, p), directions: keepDirections(app.cat, p, p),
   });
 }
 
@@ -189,6 +189,7 @@ function serial(s = app.s) {
     if (p.steps?.length) o.steps = p.steps;
     if (p.find && p.find !== 'auto') o.find = p.find;
     if (p.scales) o.scales = p.scales;
+    if (p.directions) o.directions = p.directions;
     return o;
   });
   const { yzoom, ...rest } = s;
@@ -234,7 +235,7 @@ function saveHash(now = false) {
 function workspaceOf(s) {
   return {
     version: 3,
-    plots: s.plots.map(p => (app.run.two_d ? plot2dOut(p, s.plots) : { type: 'line', y: p.y, x: p.x, cut: false, at: {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.steps || [], find: p.find || 'auto', scales: p.scales })),
+    plots: s.plots.map(p => (app.run.two_d ? plot2dOut(p, s.plots) : { type: 'line', y: p.y, x: p.x, cut: false, at: {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.steps || [], find: p.find || 'auto', scales: p.scales, directions: p.directions })),
     layout: s.layout, hover: s.hover, outline: s.outline, raw: s.raw, panel: s.panel, sel: s.sel,
     ...(app.run.events ? { events: s.ev } : {}),                  // E5: the selected event, List/State, chips, lanes
   };
@@ -381,7 +382,7 @@ async function send(poll) {
   inflight = true;
   last = performance.now();
   clearTimeout(pollTimer);
-  const plots = app.s.plots.map(p => (app.run.two_d ? { id: p.id, ...plot2dOut(p) } : { id: p.id, y: p.y, x: p.x, index: p.index, steps: p.steps || [], find: p.find || 'auto' }));
+  const plots = app.s.plots.map(p => (app.run.two_d ? { id: p.id, ...plot2dOut(p) } : { id: p.id, y: p.y, x: p.x, index: p.index, steps: p.steps || [], find: p.find || 'auto', directions: p.directions }));
   const body = { root: ROOT, path: PATH, plots, sel: app.s.sel, measure: true,
     v: poll ? app.data?.version : undefined };
   try {
@@ -433,7 +434,7 @@ function initCursor() {
     const d = Number.isFinite(at) ? Math.abs(X[i] - at) : Math.abs(i - X.length / 2);
     if (Number.isFinite(X[i]) && d < bd) { bd = d; best = i; }
   }
-  app.s.cur = best;
+  app.s.cur = best !== null && e.parts?.[0].x === 'backward' ? e.n - 1 - best : best;      // the cursor counts as measured
 }
 
 // ── the run's preview in Browse ──────────────────────────────────────
@@ -445,7 +446,7 @@ let previewTimer = 0, previewSent = null, previewPending = null;
 function previewKey() {
   const p = app.s.plots[0];
   if (!p || !isOk()) return null;
-  if (!app.run.two_d) return JSON.stringify({ y: p.y, x: p.x, index: !!p.index, steps: p.steps || [] });
+  if (!app.run.two_d) return JSON.stringify({ y: p.y, x: p.x, index: !!p.index, steps: p.steps || [], directions: p.directions });
   const out = plot2dOut(p), map = Number.isInteger(out.map) ? plot2dOut(app.s.plots[out.map]) : null;
   return JSON.stringify([out, map], (k, v) => (k === 'scales' ? undefined : v));      // a thumbnail has no axes
 }
@@ -512,7 +513,7 @@ app.openForm = i => {
   changed({ fetch: moved, focus: 'f-readout' });
 };
 
-const FIELDS = ['y', 'x', 'index', 'draw', 'color', 'scales'];
+const FIELDS = ['y', 'x', 'index', 'draw', 'color', 'scales', 'directions'];
 
 app.formChange = (field, value) => {
   const p = app.s.plots[app.ui.form.target];
@@ -532,7 +533,7 @@ app.formChange = (field, value) => {
   const focus = { y: 'f-readout', readout: 'f-readout', component: 'f-component', x: 'f-x', swap: 'f-swap', index: 'f-index', draw: `f-draw-${value}` }[field]
     || document.activeElement?.dataset?.fid || 'f-readout';
   if (before === JSON.stringify(FIELDS.map(k => p[k]))) { app.focusFid(focus); return; }
-  const what = ['y', 'x', 'swap', 'index', 'readout', 'component'].includes(field);
+  const what = ['y', 'x', 'swap', 'index', 'readout', 'component', 'direction_x'].includes(field);
   changed({ fetch: what, focus });
 };
 
@@ -922,7 +923,7 @@ app.back = async () => {
 
 app.copyPython = async () => {
   try {
-    const plots = app.run.two_d ? app.s.plots.map(q => plot2dOut(q)) : app.s.plots.map(p => ({ y: p.y, x: p.x, index: p.index, steps: p.steps || [] }));
+    const plots = app.run.two_d ? app.s.plots.map(q => plot2dOut(q)) : app.s.plots.map(p => ({ y: p.y, x: p.x, index: p.index, steps: p.steps || [], directions: p.directions }));
     const r = await fetch('/api/plot/python', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ root: ROOT, path: PATH, plots, cursor: app.mc.pos }) });
     if (!r.ok) throw new Error(await r.text());
@@ -931,13 +932,28 @@ app.copyPython = async () => {
   } catch (err) { toast(`Couldn't make the Python: ${String(err.message || err).slice(0, 100)}`); }
 };
 
+// The columns of a line along a sweep that comes back: one row per measured point, in the order of measurement, with
+// its direction (a turning point measured once: forward); empty where the plot doesn't show it. A difference has a row
+// per value instead, and no direction.
+function loopCols(e, i) {
+  const { arrays } = app.data, X = arrays[e.x], half = X.length, back = k => k >= half;
+  const head = (name, unit) => `Plot ${i + 1} ${name}${unit ? ` (${unit})` : ''}`;
+  if (e.difference) return [{ key: `${e.x}|difference`, head: head(e.x_label, e.x_unit), a: X }, { key: `${e.y}|difference`, head: `${head(e.y_label, e.y_unit)}, forward − backward`, a: arrays[e.y] }];
+  const of = way => e.parts.find(q => q.x === way), at = k => (back(k) ? e.n - 1 - k : k), all = f => Array.from({ length: e.n }, (_, k) => f(k));
+  const only = e.parts.length === 1 ? e.parts[0] : null;
+  const y = k => { const q = only?.x === 'backward' && k === e.n - half ? only : of(back(k) ? 'backward' : 'forward'); return q ? arrays[q.y][at(k)] : NaN; };
+  return [{ key: `${e.x}|loop`, head: head(e.x_label, e.x_unit), a: all(k => X[at(k)]) }, { key: `${e.x}|direction`, head: `Plot ${i + 1} direction`, a: all(k => (back(k) ? 'backward' : 'forward')) },
+    { key: e.parts.map(q => q.y).join(), head: `${head(e.y_label, e.y_unit)}${only ? `, ${only.name}` : ''}`, a: all(y) }];
+}
+
 // 2D: a map as a table (X down the first column, Y across the header); lines as in 1D, a cut's line at the map
 // cursor plus one column per pinned cut.
+const csvValue = v => (typeof v === 'string' ? v : Number.isFinite(v) ? String(+v.toPrecision(7)) : '');
+
 function csv2d() {
   const { data, cat, s } = app;
   const q = t => (/[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t);
-  const num = v => (Number.isFinite(v) ? String(+v.toPrecision(7)) : '');
-  const blocks = [];
+  const num = csvValue, blocks = [];
   s.plots.forEach((p, i) => {
     const e = data?.byId.get(p.id), c = center.cards.get(p.id);
     if (!e?.ok) return;
@@ -957,12 +973,12 @@ function csv2d() {
       }
       return;
     }
-    const X = data.arrays[e.x], cols = [{ head: `Plot ${i + 1} ${e.x_label}${e.x_unit ? ` (${e.x_unit})` : ''}`, a: X }];
+    const loop = e.type === 'line' && e.parts, cols = loop ? loopCols(e, i) : [{ head: `Plot ${i + 1} ${e.x_label}${e.x_unit ? ` (${e.x_unit})` : ''}`, a: data.arrays[e.x] }];
     const way = t => (t ? `, ${t}` : '');
-    for (const l of c?.live || [{ y: data.arrays[e.y], name: '' }]) cols.push({ head: `Plot ${i + 1} ${e.y_label}${e.y_unit ? ` (${e.y_unit})` : ''}${way(l.name)}`, a: l.y });
+    if (!loop) for (const l of c?.live || [{ y: data.arrays[e.y], name: '' }]) cols.push({ head: `Plot ${i + 1} ${e.y_label}${e.y_unit ? ` (${e.y_unit})` : ''}${way(l.name)}`, a: l.y });
     if (e.type === 'cut') for (const pin of center.cutPins(e, p)) for (const part of e.parts) cols.push({ head: `pinned ${dimText(cat, e.other, pin.j)}${way(part.name)}`, a: center.cutLine(e, data.arrays[part.z], pin.j) });
     const lines = [cols.map(c2 => q(c2.head)).join(',')];
-    for (let r = 0; r < X.length; r++) lines.push(cols.map(c2 => num(c2.a?.[r])).join(','));
+    for (let r = 0; r < cols[0].a.length; r++) lines.push(cols.map(c2 => num(c2.a?.[r])).join(','));
     blocks.push(lines.join('\n'));
   });
   return blocks.join('\n\n') + '\n';
@@ -975,16 +991,18 @@ app.csv = () => {
   app.s.plots.forEach((p, i) => {
     const e = app.data?.byId.get(p.id);
     if (!e?.ok) return;
-    for (const [k, name, unit] of [[e.x, e.x_label, e.x_unit], [e.y, e.y_label, e.y_unit]]) {
-      if (seen.has(k)) continue;
-      seen.add(k);
-      cols.push({ head: `Plot ${i + 1} ${name}${unit ? ` (${unit})` : ''}`, a: app.data.arrays[k] });
+    const own = e.parts ? loopCols(e, i) : [[e.x, e.x_label, e.x_unit], [e.y, e.y_label, e.y_unit]]
+      .map(([key, name, unit]) => ({ key, head: `Plot ${i + 1} ${name}${unit ? ` (${unit})` : ''}`, a: app.data.arrays[key] }));
+    for (const c of own) {
+      if (seen.has(c.key)) continue;
+      seen.add(c.key);
+      cols.push(c);
     }
   });
   const n = Math.max(0, ...cols.map(c => c.a.length));
   const q = t => (/[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t);
   const lines = [cols.map(c => q(c.head)).join(',')];
-  for (let r = 0; r < n; r++) lines.push(cols.map(c => (Number.isFinite(c.a[r]) ? String(+c.a[r].toPrecision(7)) : '')).join(','));
+  for (let r = 0; r < n; r++) lines.push(cols.map(c => csvValue(c.a[r])).join(','));
   return lines.join('\n') + '\n';
 };
 
@@ -1078,14 +1096,15 @@ app.measureEntry = () => {
   }
   if (!e?.ok || e.type !== 'cut') return e;
   if (!app.mc.on || !e.cut_measure) return { ...e, off: true };
-  const m = (app.partAt(e).cut_measure || e.cut_measure)[foldAt(app.cat, e.other, app.mc.pos[e.other])];
-  return m ? { ...e, ...m } : { ...e, off: true };
+  const j = foldAt(app.cat, e.other, app.mc.pos[e.other]), m = e.cut_measure[j];
+  if (!m) return { ...e, off: true };
+  return { ...e, ...m, parts: e.parts.map((q, k) => ({ name: q.name, ...(k ? q.cut_measure[j] : m) })) };
 };
 
-// The part of a map (or cut) shown there and back that the map cursor is on: it knows which half it was last in.
-app.partAt = e => {
-  const on = (d, way) => !way || way === 'difference' || (way === 'backward') === onWayBack(app.cat, d, app.mc.pos[d]);
-  return e.parts.find(q => on(e.ax, q.x) && on(e.ay, q.y)) || e.parts[0];
+// The same by direction: one entry per line of a plot shown there and back, each with its `way`; else the entry alone.
+app.measureEntries = () => {
+  const e = app.measureEntry();
+  return !e?.off && e?.type !== 'multi' && e?.parts?.length > 1 ? e.parts.map(q => ({ ...e, ...q, way: q.name })) : [e];
 };
 
 // Where a 2D plot is measured: "Over this map at B = 0.5 T. …", "On the cut at Vsd 1 mV, B 0.5 T.".
@@ -1109,10 +1128,11 @@ app.whereText = () => {
   if (p.cut) {
     const e = app.data.byId.get(p.id);
     if (!app.mc.on) return 'Move the cursor over the map to measure its cut.';
-    const parts = [dimText(cat, e.other, app.mc.pos[e.other]), ...hidden.map(d => slideText(cat, d, atIndex(cat, p, d))), app.partAt(e).name].filter(Boolean);
+    const parts = [dimText(cat, e.other, app.mc.pos[e.other]), ...hidden.map(d => slideText(cat, d, atIndex(cat, p, d))), e.parts.length === 1 && e.parts[0].name].filter(Boolean);
     return `On the cut at ${parts.join(', ')}.`;
   }
-  return hidden.length ? `On this plot at ${hidden.map(d => slideText(cat, d, atIndex(cat, p, d))).join(', ')}.` : '';
+  const one = own?.parts?.length === 1 ? own.parts[0].name : '';
+  return hidden.length ? `On this plot at ${[...at, one].filter(Boolean).join(', ')}.` : '';
 };
 
 const dimVal = (d, v) => { const q = dimOf(app.cat, d); return `${d} ${fmtNum(v)}${q?.unit ? ` ${q.unit}` : ''}`; };
@@ -1133,8 +1153,7 @@ app.mapRows = () => {
   ];
 };
 
-app.measureRows = () => {
-  const e = app.measureEntry();
+app.measureRows = (e = app.measureEntry()) => {
   if (e.off) return ['Peak at', 'Peak height', 'FWHM', 'Baseline'].map(name => ({ name, value: '—', delta: '—' }));
   const show = (v, u) => (Number.isFinite(v) ? `${fmtNum(v)}${u ? ` ${u}` : ''}` : '—');
   if (e.slope) {
@@ -1168,10 +1187,10 @@ app.copyMeasurements = async () => {
     toast(await copyText(text) ? 'Copied measurements' : "Couldn't copy: the browser blocked the clipboard");
     return;
   }
-  const e = app.measureEntry();
-  const rows = app.measureRows(), d = app.showDelta(e);
-  const what = e.slope ? 'derivative' : e.measure?.dip ? 'dip' : 'peak';         // R4: the header says which
-  const text = [`${what}\tValue${d ? '\tΔ vs raw' : ''}`, ...rows.map(r => `${r.name}\t${r.value}${d ? `\t${r.delta}` : ''}`)].join('\n').replace(/−/g, '-');
+  const es = app.measureEntries(), e = es[0], d = app.showDelta(e), ways = es.length > 1;
+  const what = e.slope ? 'derivative' : ways ? 'measure' : e.measure?.dip ? 'dip' : 'peak';         // R4: the header says which
+  const text = [`${ways ? 'direction\t' : ''}${what}\tValue${d ? '\tΔ vs raw' : ''}`,
+    ...es.flatMap(q => app.measureRows(q).map(r => `${ways ? `${q.way}\t` : ''}${r.name}\t${r.value}${d ? `\t${r.delta}` : ''}`))].join('\n').replace(/−/g, '-');
   toast(await copyText(text) ? 'Copied measurements' : "Couldn't copy: the browser blocked the clipboard");
 };
 
@@ -1209,7 +1228,7 @@ document.addEventListener('keydown', e => {
   } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && app.data && app.s.hover && !app.run.two_d) {
     if (e.target.closest?.('[role="slider"], [role="radiogroup"], [role="tablist"]')) return;
     e.preventDefault();
-    const n = Math.max(0, ...[...app.data.byId.values()].filter(x => x?.ok).map(x => app.data.arrays[x.x].length));
+    const n = Math.max(0, ...[...app.data.byId.values()].filter(x => x?.ok).map(x => x.n ?? app.data.arrays[x.x].length));
     const k = app.s.cur ?? 0;
     app.setCursor(Math.max(0, Math.min(n - 1, k + (e.key === 'ArrowLeft' ? -1 : 1))));
   }

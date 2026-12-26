@@ -8,6 +8,9 @@ a scalar readout by name (``current``), one component of a readout as ``readout.
 A plot (as the page keeps it): ``{"y": id, "x": id, "index": bool, "steps": [...]}``. Steps belong to the plot
 and apply to its y against its x (the point index with ``index``): along the sweep axis when x is a controller (or
 time), and in measurement order against a readout x, so a derivative there is dy/dx. x itself is never processed.
+Against a controller that comes back (``reverse=True``) a plot shows each direction as a line of its own, processed and
+measured by itself, or the one its ``directions`` choose (directions.py); against a readout or the index, the points stay
+in the order of measurement.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ import struct
 import numpy as np
 
 from . import process
+from .directions import WAYS, as_measured, chosen, delta, index_text, one_way, there_and_back, ways_of
+from .runs import comes_back
 
 __all__ = ["axis_info", "describe_run", "plot_series", "python_text", "quantities", "raw", "spec_for", "spec_thumb"]
 
@@ -102,6 +107,13 @@ def axis_info(run) -> dict:
             "along": controllers[0]["id"] if len(dims) == 1 and controllers else None, "axes": len(dims)}
 
 
+def half_of(run, qid) -> int | None:
+    """For a controller of a run with one sweep axis that comes back: how many values the way there has."""
+    if qid not in run.axes or not comes_back(*(a.values for a in run.axes.values())):
+        return None
+    return there_and_back(run.axes[qid].values)
+
+
 def quantities(run) -> list[dict]:
     """Every readout as the Plot page lists it: scalars and each label of a readout whose only own axis is a label
     axis (``lockin.X``, ``iq.I``) can be plotted; readouts with an axis of their own are listed with why not
@@ -165,6 +177,9 @@ def describe_run(run, rel: str) -> dict:
            "note": None if info["one_d"] else _nothing(run)}
     for c in info["controllers"]:                      # what Auto comes to on an axis; None: no scale to choose
         c["log"] = None if c["id"] == TIME else process.auto_log(run.axes[c["id"]].values)
+        half = half_of(run, c["id"]) if info["one_d"] else None
+        if half is not None:                           # it comes back: the page shows it by direction
+            c["half"] = half
     if plot2d.is_two_d(run):
         out.update(plot2d.describe(run), one_d=False, note=None)
     elif out["one_d"] and not any(q["plot"] for q in out["quantities"]):
@@ -220,14 +235,20 @@ def _plan(run, plot: dict) -> dict:
         raise KeyError(f"{x!r} is not a 1-D quantity of this run")
     steps = _steps(plot.get("steps")) if _q(run, y)["kind"] == "readout" else []     # the sweep axis on y: raw
     return {"y": y, "x": None if index else x, "index": index, "y_steps": steps,
-            "y_along": INDEX if index else x}
+            "y_along": INDEX if index else x, "half": None if index else half_of(run, x),
+            "ways": ways_of(plot, "x", None if index else half_of(run, x))}
+
+
+def _way_name(p: dict) -> str:
+    """The one direction a plot shows, or "" for both (or an axis that doesn't come back)."""
+    return WAYS[p["ways"][0]] if len(p["ways"]) == 1 and p["ways"][0] else ""
 
 
 def _along_values(run, along: str, n: int, cache) -> np.ndarray:
     return np.arange(n, dtype=np.float64) if along == INDEX else cache(along)
 
 
-def _label(run, qid: str | None, steps, along: str) -> tuple[str, str | None]:
+def _label(run, qid: str | None, steps, along: str, ways=()) -> tuple[str, str | None]:
     if qid is None:
         return INDEX, None
     q = _q(run, qid)
@@ -236,7 +257,7 @@ def _label(run, qid: str | None, steps, along: str) -> tuple[str, str | None]:
     else:
         a = _q(run, along)
         a_name, a_unit = (a["name"], a["unit"]) if a else (along, None)
-    return process.describe(steps, q["name"], q["unit"], a_name, a_unit)
+    return process.describe(steps, delta(q["name"], ways), q["unit"], a_name, a_unit)
 
 
 def plot_series(run, plots: list, selected: int | None = None, *,
@@ -249,7 +270,11 @@ def plot_series(run, plots: list, selected: int | None = None, *,
     - ``measure`` and ``measure_raw``: peak or dip as the plot's ``find`` asks (``auto``, ``peak`` or ``dip``),
       processed and raw measured the same way;
     - with a derivative on, ``slope`` instead of ``measure``: zero crossing nearest the raw peak or dip, max slope
-      and baseline (``process.measure_slope``)."""
+      and baseline (``process.measure_slope``).
+
+    Against a controller that comes back, ``x`` holds the coordinates of the way there, ``n`` is the number of points
+    measured, and ``parts`` has a line per direction shown: ``{"y", "raw", "x": way, "name"}`` with its own measurements.
+    ``y``, ``raw`` and the measurements of the entry are the first's; ``difference``: forward − backward."""
     cache: dict[str, np.ndarray] = {}
 
     def get(qid):
@@ -276,12 +301,20 @@ def plot_series(run, plots: list, selected: int | None = None, *,
         ys = get(p["y"])
         n = ys.size
         xr = np.arange(n, dtype=np.float64) if p["index"] else get(p["x"])
-        xi = put(INDEX if p["index"] else p["x"], lambda: xr)
-        along_vals = _along_values(run, p["y_along"], n, get)
-        y_key = f"{p['y']}|{p['y_along']}|{json.dumps(_active(p['y_steps']))}" if _active(p["y_steps"]) else f"{p['y']}|raw"
-        yi = put(y_key, lambda: process.apply(p["y_steps"], ys, along_vals) if _active(p["y_steps"]) else ys)
-        ri = put(f"{p['y']}|raw", lambda: ys)
-        y_label, y_unit = _label(run, p["y"], p["y_steps"], p["y_along"])
+        half, steps_on = p["half"], bool(_active(p["y_steps"]))
+        if half is not None:
+            xr = xr[:half]
+        xi = put(INDEX if p["index"] else f"{p['x']}|there" if half is not None else p["x"], lambda: xr)
+        along_vals = xr if half is not None else _along_values(run, p["y_along"], n, get)
+        parts = []
+        for way in p["ways"]:                              # each direction by itself
+            own = ys if way is None else one_way(ys, 0, half, way)
+            key = f"{p['y']}|{way}"
+            ri = put(f"{key}|raw", lambda: own)
+            yi = put(f"{key}|{p['y_along']}|{json.dumps(_active(p['y_steps']))}", lambda: process.apply(p["y_steps"], own, along_vals)) if steps_on else ri
+            parts.append({"y": yi, "raw": ri, "x": way, "name": WAYS[way] if way else ""})
+        yi, ri = parts[0]["y"], parts[0]["raw"]
+        y_label, y_unit = _label(run, p["y"], p["y_steps"], p["y_along"], p["ways"])
         x_label, x_unit = _label(run, p["x"], [], INDEX) if not p["index"] else (INDEX, None)
         changed = any(s["op"] in ("derivative", "normalize") for s in _active(p["y_steps"]))
         y_range = None
@@ -300,13 +333,16 @@ def plot_series(run, plots: list, selected: int | None = None, *,
                  "deriv": any(s["op"] == "derivative" for s in _active(p["y_steps"]))}
         if selected == i and measure:
             sweep, find = entry["sweep_x"], plot.get("find") if plot.get("find") in process.FINDS else "auto"
-            m_raw = process.measure(ys, xr, sweep=sweep, find=find)
-            entry["measure_raw"] = _clean(m_raw)
-            if entry["deriv"]:
-                entry["slope"] = _clean({**process.measure_slope(arrays[yi], arrays[xi], near=m_raw["at"]),
-                                         "near_dip": m_raw["dip"]})
-            else:
-                entry["measure"] = _clean(process.measure(arrays[yi], arrays[xi], sweep=sweep, find=find))
+            for q in parts:
+                m_raw = process.measure(arrays[q["raw"]], xr, sweep=sweep, find=find)
+                q["measure_raw"] = _clean(m_raw)
+                if entry["deriv"]:
+                    q["slope"] = _clean({**process.measure_slope(arrays[q["y"]], xr, near=m_raw["at"]), "near_dip": m_raw["dip"]})
+                else:
+                    q["measure"] = _clean(process.measure(arrays[q["y"]], xr, sweep=sweep, find=find))
+            entry.update({k: v for k, v in parts[0].items() if k in ("measure_raw", "measure", "slope")})
+        if half is not None:
+            entry.update(parts=parts, n=n, difference=p["ways"] == ["difference"])
         out.append(entry)
     ranges = {}
     for qid, values in cache.items():                 # raw ranges, for the offset slider
@@ -419,17 +455,26 @@ def python_text(run_dir: str, run, plots: list) -> str:
     for k, p in enumerate(plans, start=1):
         if p is None:
             continue
-        y_label, y_unit = _label(run, p["y"], p["y_steps"], p["y_along"])
+        y_label, y_unit = _label(run, p["y"], p["y_steps"], p["y_along"], p["ways"])
         x_label, x_unit = _label(run, p["x"], [], INDEX) if not p["index"] else (INDEX, None)
-        body += ["", f"# Plot {k}: {y_label}{f' ({y_unit})' if y_unit else ''} against {x_label}{f' ({x_unit})' if x_unit else ''}"]
+        only = _way_name(p)
+        body += ["", f"# Plot {k}: {y_label}{f' ({y_unit})' if y_unit else ''} against {x_label}{f' ({x_unit})' if x_unit else ''}{f', {only}' if only else ''}"]
         if p["index"]:
             needs_np = True
             body.append(f"x{k} = np.arange(len({names[p['y']]}), dtype=float)")
         else:
-            body.append(f"x{k} = {names[p['x']]}")
-        body.append(f"y{k} = {names[p['y']]}")
-        for step in _active(p["y_steps"]):                    # the plot's steps run against its x
-            body.append(f"y{k} = {_call(step, f'y{k}', f'x{k}')}")
+            body.append(f"x{k} = {names[p['x']]}" if p["half"] is None
+                        else f"x{k} = {names[p['x']]}[:{p['half']}]".ljust(44) + "  # the way there; turned around, the way back has the same")
+        src = names[p["y"]]
+        for way in p["ways"]:
+            out = f"y{k}" + (f"_{way}" if len(p["ways"]) > 1 else "")
+            if way is None:
+                body.append(f"{out} = {src}")
+            else:
+                there, back = (f"{src}[{index_text(w, int(np.prod(run.shape)), p['half'])}]" for w in ("forward", "backward"))
+                body.append(f"{out} = " + {"forward": there, "backward": back, "difference": f"{there} - {back}"}[way])
+            for step in _active(p["y_steps"]):                # the plot's steps run against its x
+                body.append(f"{out} = {_call(step, out, f'x{k}')}")
     if needs_np or any("np." in line for line in body):
         head.insert(0, "import numpy as np")
     from . import events as E
@@ -448,8 +493,11 @@ def spec_for(run, plot: dict) -> dict:
     against (its x, or the index). y may be the sweep axis (no readout then)."""
     p = _plan(run, plot)
     q = _q(run, p["y"])
-    return {"kind": "line", "q": p["y"], "readout": q.get("readout"), "component": q.get("component"), "x": p["x"],
+    spec = {"kind": "line", "q": p["y"], "readout": q.get("readout"), "component": q.get("component"), "x": p["x"],
             "index": p["index"], "steps": _active(p["y_steps"]), "along": p["y_along"]}
+    if p["half"] is not None:                              # the direction chosen; {}: both
+        spec["directions"] = {a: w for a, w in chosen(plot).items() if a == "x"}
+    return spec
 
 
 def spec_thumb(run, spec: dict, points: int, scale) -> tuple[dict, str] | None:
@@ -459,13 +507,20 @@ def spec_thumb(run, spec: dict, points: int, scale) -> tuple[dict, str] | None:
         y = raw(run, spec["q"])
         along = spec.get("along")
         x = np.arange(y.size, dtype=np.float64) if along in (INDEX, None) else raw(run, along)
-        y = process.apply(spec.get("steps") or [], y, x)
+        half = half_of(run, along) if "directions" in spec else None
+        ways = ways_of(spec, "x", half)
+        if half is None:
+            y = process.apply(spec.get("steps") or [], y, x)
+        else:
+            n = y.size
+            made = [process.apply(spec.get("steps") or [], one_way(y, 0, half, w), x[:half]) for w in ways]
+            y = made[0] if len(made) == 1 else as_measured(*made, n)
     except (KeyError, ValueError, TypeError):
         return None
     stride = max(1, -(-y.size // points)) if y.size else 1
     y = y[::stride]
     v, lo, hi, vmin, vmax = scale(y)
-    steps = _chip(spec.get("steps"), along or INDEX)
+    steps = ([WAYS[ways[0]]] if len(ways) == 1 and ways[0] else []) + _chip(spec.get("steps"), along or INDEX)
     label = spec["q"] + (f" · {', '.join(steps)}" if steps else "") + " (saved preview)"
     return {"type": "line", "v": v, "lo": lo, "hi": hi, "min": vmin, "max": vmax,
             "unit": _label(run, spec["q"], spec.get("steps"), along or INDEX)[1],

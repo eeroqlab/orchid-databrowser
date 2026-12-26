@@ -727,6 +727,8 @@ h1, h2, p { margin: 0; }
 .meas td { overflow-wrap: normal; }
 .meas tbody tr + tr > * { box-shadow: 0 -1px 0 var(--hairline); }
 .meas td + td { padding-left: 12px; }
+.meas tbody tr.meas-way th { padding: 14px 0 4px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.meas tbody:first-of-type tr.meas-way th { padding-top: 4px; }
 .meas td.dim { color: var(--muted); }
 .meas + .note { margin-top: 8px; }
 

@@ -8,6 +8,9 @@ import { esc } from '../format.js';
 import { colourIndex, colourScale, dimOf, dimText, fmtNum, foldAt, lut, nearestIndex } from './model.js';
 import { arrows } from './fold.js';
 
+// Said on a plot of the way back (or a difference) with nothing in it.
+export const notBack = status => (status === null ? 'The way back is not measured yet' : 'The way back was not measured');
+
 const CROSS = 'rgba(24,24,23,.55)';
 const HOT_PX = 6;
 const GUTTER = 64;
@@ -226,7 +229,7 @@ export function mapOverlay(center, c) {
   }
   // A direction with nothing in it: the way back is measured last on every row.
   if (!Number.isFinite(e.stats.min) && c.parts.some(q => [q.x, q.y].some(w => w === 'backward' || w === 'difference')))
-    html += `<div class="pc-why">${app.data.status === null ? 'The way back is not measured yet' : 'The way back was not measured'}</div>`;
+    html += `<div class="pc-why">${notBack(app.data.status)}</div>`;
   if (e.chip.length) html += `<div class="chip-steps mono">${esc(e.chip.join(' → '))}</div>`;
   c.layer.innerHTML = `<div class="pc-clip" style="${box}">${html}</div>`;
   placeStepsChip(c.layer.firstChild, e.chip.length);

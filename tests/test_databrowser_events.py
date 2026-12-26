@@ -212,6 +212,8 @@ def flow(chrome, steps):
 # The page once its plots, strips and lanes are drawn.
 DRAWN = """(() => { const a = window.plotApp; if (!a?.ev || !document.querySelector('.ev-strip') || !document.querySelector('.ev-lane')) return null;
   return true; })()"""
+# The state lanes follow a change on the next animation frame.
+FRAME = "new Promise(done => requestAnimationFrame(() => done(true)))"
 
 LIST = [{"t": 0.1, "param": "Vgt", "value": 0.25}, {"t": 0.2, "param": "RF", "value": True}, {"t": 0.3, "param": "Vgt", "value": 0.5},
         {"t": 0.4, "param": "RF", "value": False}, {"t": 0.5, "param": "B", "value": 0.3}, {"t": 0.6, "param": "B", "value": 0.3}]
@@ -385,7 +387,7 @@ class TestPage:
     def test_hiding_a_parameter_hides_its_ticks_lane_rows_and_column(self, server, chrome):
         got = flow(chrome, [("go", url(server)), ("until", DRAWN),
                             ("run", "window.__ticks = document.querySelector('.ev-strip svg').children.length; plotApp.setEvView('state')"),
-                            ("run", "document.querySelector('[data-act=\"ev-chip\"][data-name=\"Vgt\"]').click()"),
+                            ("run", "document.querySelector('[data-act=\"ev-chip\"][data-name=\"Vgt\"]').click()"), ("run", FRAME),
                             ("until", """(() => { if (!plotApp.s.ev.off.includes('Vgt')) return null;
                               return {ticks: [window.__ticks, document.querySelector('.ev-strip svg').children.length],
                                       lanes: [...document.querySelectorAll('.ev-lane-name')].map(e => e.textContent),
@@ -409,7 +411,8 @@ class TestPage:
         flow(chrome, [("go", url(server, REOPEN)), ("until", DRAWN), ("run", state),
                       ("until", "fetch('/api/plot/run?root=' + new URLSearchParams(location.search).get('root') + '&path=" + REOPEN + "')"
                                 ".then(r => r.json()).then(j => window.__ws = j.workspace?.events), window.__ws?.sel === 32 ? window.__ws : null")])
-        got = flow(chrome, [("go", url(server, REOPEN, None)), ("until", "window.plotApp?.ev && document.querySelector('.ev-list') ? true : null"),
+        got = flow(chrome, [("go", url(server, REOPEN, None)), ("until", "window.plotApp?.ev && document.querySelector('.ev-list') && document.querySelectorAll('.ev-strip').length === 2 ? true : null"),
+                            ("run", FRAME),                       # both plots are drawn, and the lanes would be
                             ("until", """(() => ({ev: plotApp.s.ev, lanes: !document.querySelector('.ev-lane'),
                               view: document.querySelector('.ev-track .on').textContent, sel: document.querySelector('.ev-srow.sel')?.id,
                               marks: document.querySelectorAll('.ev-line').length}))()""")])

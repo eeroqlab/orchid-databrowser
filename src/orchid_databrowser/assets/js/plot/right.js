@@ -9,7 +9,7 @@ import { icons } from '../icons.js';
 import { openMenu } from '../menu.js';
 import { sliderHtml, wireSliders } from '../slider.js';
 import { revealRow, sectionHtml, wireSection } from './events.js';
-import { STEPS, activeCount, describe, dimOf, fmtNum, isAxis, mapFor, nearestIndex, partsOf, qName, shownSteps, summary, wrapAt } from './model.js';
+import { STEPS, activeCount, describe, dimOf, fmtNum, hasDirection, isAxis, mapFor, nearestIndex, partsOf, qName, shownSteps, summary, wrapAt } from './model.js';
 
 const STEP_GAP = 6;                        // px between step cards (.steps gap)
 
@@ -171,7 +171,7 @@ export class Right {
     const note = p.type === 'heat'
       ? `Steps for ${esc(qName(cat, p.z))} on this map, each along ${esc([...partsOf(cat, p.x), ...partsOf(cat, p.y)].join(', ').replace(/, ([^,]*)$/, ' or $1'))}.${cuts.length ? ` Its cuts (${cuts.join(', ')}) show them too.` : ''}`
       : p.type === 'multi' ? `Steps for ${esc(qName(cat, p.y))} along ${esc(along)} on each line; Normalize over all of them.`
-      : `Steps for ${esc(qName(cat, p.y))} against ${esc(along)}, in this plot only.`;
+      : `Steps for ${esc(qName(cat, p.y))} against ${esc(along)}, in this plot only.${hasDirection(cat, p, 'x') && !p.directions?.x ? ' Each direction is processed by itself.' : ''}`;
     const steps = this.app.stepsEdited() || [];
     const xReadout = p.type !== 'heat' && !p.index && !isAxis(cat, p.x);
     const cards = steps.length ? `<ol class="steps" aria-label="Steps">${steps.map((st, i) => this.cardHtml(st, i, along, xReadout)).join('')}</ol>`
@@ -350,6 +350,13 @@ export class Right {
   }
 
   // ── measurements ───────────────────────────────────────────────────
+  // The rows, by direction for a plot shown there and back.
+  measureTable(es, delta) {
+    const row = r => `<tr><th scope="row">${r.name}</th><td class="mono">${wrapAt(r.value)}</td>${delta ? `<td class="mono dim">${wrapAt(r.delta)}</td>` : ''}</tr>`;
+    return `<table class="meas" id="meas-body"><thead><tr><th scope="col">Measure</th><th scope="col">Value</th>${delta ? '<th scope="col">Δ vs raw</th>' : ''}</tr></thead>${es.map(e =>
+      `<tbody>${es.length > 1 ? `<tr class="meas-way"><th scope="rowgroup" colspan="${delta ? 3 : 2}">${esc(e.way)}</th></tr>` : ''}${this.app.measureRows(e).map(row).join('')}</tbody>`).join('')}</table>`;
+  }
+
   // Auto / Peak / Dip per plot (R4); on a derivative, zero crossing and max slope (R5). Δ vs raw only when steps are
   // on and the unit is unchanged. No fold since the section menu (right-panel-sections R2).
   renderMeasure() {
@@ -367,11 +374,7 @@ export class Right {
     const find = p.find || 'auto';
     const modes = e.slope ? '' : `<div class="seg meas-find" role="radiogroup" aria-label="Find">${[['auto', 'Auto', 'Largest deviation, up or down'], ['peak', 'Peak', 'Highest point'], ['dip', 'Dip', 'Lowest point']]
       .map(([k, t, tip]) => `<button type="button" class="seg-opt${find === k ? ' on' : ''}" role="radio" aria-checked="${find === k}" data-act="find" data-find="${k}" data-fid="find:${k}" title="${tip}">${t}</button>`).join('')}</div>`;
-    const rows = this.app.measureRows(), d = this.app.showDelta(e);
-    this.meas.innerHTML = head + modes +
-      `<table class="meas" id="meas-body"><thead><tr><th scope="col">Measure</th><th scope="col">Value</th>${d ? '<th scope="col">Δ vs raw</th>' : ''}</tr></thead><tbody>
-      ${rows.map(r => `<tr><th scope="row">${r.name}</th><td class="mono">${wrapAt(r.value)}</td>${d ? `<td class="mono dim">${wrapAt(r.delta)}</td>` : ''}</tr>`).join('')}
-      </tbody></table>
+    this.meas.innerHTML = head + modes + this.measureTable(this.app.measureEntries(), this.app.showDelta(e)) + `
       <p class="note">${esc(this.app.measureNote(e, find))}${data.status === null ? ` Measured on the ${data.written} points so far.` : ''}</p>`;
   }
 
@@ -398,13 +401,9 @@ export class Right {
     const find = p.find || 'auto';
     const modes = m.slope ? '' : `<div class="seg meas-find" role="radiogroup" aria-label="Find">${[['auto', 'Auto', 'Largest deviation, up or down'], ['peak', 'Peak', 'Highest point'], ['dip', 'Dip', 'Lowest point']]
       .map(([k, t, tip]) => `<button type="button" class="seg-opt${find === k ? ' on' : ''}" role="radio" aria-checked="${find === k}" data-act="find" data-find="${k}" data-fid="find:${k}" title="${tip}">${t}</button>`).join('')}</div>`;
-    const rows = this.app.measureRows(), d = !m.off && this.app.showDelta(m);
     const note = m.off ? (e.type === 'cut' && !e.cut_measure ? this.app.whereText() : e.type === 'cut' ? 'Move the cursor over the map to measure its cut.' : this.app.whereText())
       : `${this.app.measureNote(m, find)} ${this.app.whereText()}`;
-    this.meas.innerHTML = head + modes +
-      `<table class="meas" id="meas-body"><thead><tr><th scope="col">Measure</th><th scope="col">Value</th>${d ? '<th scope="col">Δ vs raw</th>' : ''}</tr></thead><tbody>
-      ${rows.map(r => `<tr><th scope="row">${r.name}</th><td class="mono">${wrapAt(r.value)}</td>${d ? `<td class="mono dim">${wrapAt(r.delta)}</td>` : ''}</tr>`).join('')}
-      </tbody></table><p class="note">${esc(note)}</p>`;
+    this.meas.innerHTML = head + modes + this.measureTable(this.app.measureEntries(), !m.off && this.app.showDelta(m)) + `<p class="note">${esc(note)}</p>`;
   }
 
   // ── pinned cuts (brief plot-2d §6b) ────────────────────────────────

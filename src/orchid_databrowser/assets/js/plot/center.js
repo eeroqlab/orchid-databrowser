@@ -8,8 +8,8 @@ import { openMenu } from '../menu.js';
 import { STRIP_SPACE, drawLanes, drawStrip, evPoint, eventsCsv, exportSvg, hostRoom, isTimePlot, laneHost, wireStrip } from './events.js';
 import { arrows, fold, foldTicks, halfTitles, plain, turnLine, unfold } from './fold.js';
 import { drawTicks, laneHtml, wireLanes } from './lane.js';
-import { MAP_MARGIN, barHtml, edges, mapOverlay, paintMap, placeStepsChip, places, wireMap } from './map.js';
-import { MAX_LINES, RAW, atIndex, lineRows, colorOf, colourScale, dimOf, drawMode, fmtNum, foldAt, gradient, hiddenOf, isAxis, isLog, lineStops, mapFor, mapsOf, mix, nearestIndex, partsOf,
+import { MAP_MARGIN, barHtml, edges, mapOverlay, notBack, paintMap, placeStepsChip, places, wireMap } from './map.js';
+import { MAX_LINES, RAW, atIndex, lineRows, colorOf, colourScale, dimOf, drawMode, fmtNum, foldAt, gradient, hasDirection, hiddenOf, isAxis, isLog, lineStops, mapFor, mapsOf, mix, nearestIndex, partsOf,
   stackText, stopAt, xKey } from './model.js';
 
 const S = (c, r, cs = 1, rs = 1) => [c, r, cs, rs];
@@ -140,7 +140,7 @@ export class Center {
       if (!c) c = this.makeCard(p);
       c.i = i;
       const range = p.type === 'heat' ? `<button type="button" class="key pc-range" data-act="range" data-i="${i}" data-fid="range:${p.id}" aria-haspopup="menu" aria-expanded="false" title="Colour range"><span>${esc(this.rangeLabel(c, p))}</span>${icons.chevDown}</button>` : '';
-      const legend = p.type === 'multi' || p.cut || isStacked(this.app.cat, p.x) ? `<span class="pc-legend mono">${c.legendHtml || ''}</span>` : '';
+      const legend = p.type === 'multi' || p.cut || isStacked(this.app.cat, p.x) || (p.type !== 'heat' && hasDirection(this.app.cat, p, 'x')) ? `<span class="pc-legend mono">${c.legendHtml || ''}</span>` : '';
       c.title.innerHTML = `<span class="pc-name">Plot ${i + 1}</span>${legend}<span class="pc-hid mono">${c.hidText || ''}</span>${range}`;
       c.card.classList.toggle('sel', i === s.sel);
       c.card.classList.toggle('outline', s.outline !== false);
@@ -402,7 +402,7 @@ export class Center {
   hovered(c, k) {
     const p = this.app.s.plots[c.i];
     const was = this.hov;
-    this.hov = k === null || !p ? null : { id: p.id, key: xKey(p), v: c.X[k] };
+    this.hov = k === null || !p ? null : { id: p.id, key: xKey(p), v: c.X[c.live ? this.point(c, k).i : k] };
     const keys = new Set([was?.key, this.hov?.key].filter(Boolean));
     for (const o of this.cards.values()) {
       const q = this.app.s.plots[o.i];
@@ -437,7 +437,8 @@ export class Center {
     const { s, data, cat, mc } = this.app;
     c.rows = null;
     {
-      // `live`: the plot's line; a cut of a map shown there and back has one per direction, the way back lighter.
+      // `live`: the plot's line; shown there and back (a cut of such a map, a line along such an axis) one per
+      // direction, the way back lighter. `loop`: such a line's cursor counts points as measured (`point`).
       const X = data.arrays[e.x], col = colorOf(cat, p), cut = e.type === 'cut';
       let live, pins = [];
       if (cut) {
@@ -445,7 +446,9 @@ export class Center {
         const line = (k, at) => this.cutLine(e, data.arrays[k], at), none = () => new Float32Array(X.length).fill(NaN);
         live = e.parts.map((q, k) => ({ y: line(q.z, j) || none(), r: line(q.raw, j) || none(), shade: t => shade(t, k, n), name: q.name }));
         pins = this.cutPins(e, p).flatMap(q => e.parts.map((part, k) => ({ c: shade(q.c, k, n), y: line(part.z, q.j) })));
-      } else live = [{ y: data.arrays[e.y], r: data.arrays[e.raw], shade: t => t, name: '' }];
+      } else live = (e.parts || [{ y: e.y, raw: e.raw, x: null, name: '' }]).map((q, k, all) => ({ y: data.arrays[q.y], r: data.arrays[q.raw], shade: t => shade(t, k, all.length), name: q.name, way: q.x }));
+      const loop = !cut && !!e.parts;
+      c.loop = loop ? { n: e.n, half: X.length } : null;
       const planes = cut ? e.parts : [];
       c.X = X; c.Y = live[0].y; c.live = live; c.pinYs = pins;
       const mode = drawMode(cat, p, X.length);
@@ -477,10 +480,11 @@ export class Center {
           for (const l of [...live].reverse()) traces.push({ ...tr(l.y, l.shade(colour), 2, 5), x: X.subarray(b * st, (b + 1) * st), y: l.y.subarray(b * st, (b + 1) * st) });
         }
         this.legend(c, stops, partsOf(cat, p.x)[0], nOut > 1 ? '' : null);
+        c.ways = [];
       } else {
         for (const l of [...live].reverse()) traces.push(tr(l.y, l.shade(col), 2, 5));     // the way there on top
-        c.ways = cut ? live.filter(l => l.name).map(l => ({ text: live.length > 2 ? arrows(l.name) : l.name, name: l.name, colour: live.length > 1 ? l.shade(col) : null })) : [];
-        if (cut) this.setLegend(c, c.ways.map(w => `${w.colour ? `<i class="pc-way" style="background:${w.colour}"></i>` : ''}<span title="${esc(w.name)}">${esc(w.text)}</span>`).join(''));
+        c.ways = cut || loop ? live.filter(l => l.name).map(l => ({ text: live.length > 2 ? arrows(l.name) : l.name, name: l.name, colour: live.length > 1 ? l.shade(col) : null })) : [];
+        if (cut || loop) this.setLegend(c, c.ways.map(w => `${w.colour ? `<i class="pc-way" style="background:${w.colour}"></i>` : ''}<span title="${esc(w.name)}">${esc(w.text)}</span>`).join(''));
       }
       const xk = xKey(p), lx = isLog(cat, p, 'x'), ly = logY(cat, p, e);
       this.hiddenNote(c, [[belowZero(X, live.map(l => l.y), lx, ly), 'point']]);
@@ -517,6 +521,7 @@ export class Center {
   drawMulti(c, p, e) {
     const { s, data, cat } = this.app;
     c.stack = null;                                       // never stacked (restack() leaves it alone)
+    c.loop = null; c.ways = [];
     const X = data.arrays[e.x], P = data.arrays[e.z], YS = data.arrays[e.ys], nx = e.nx, ny = e.ny;
     const stride = Math.max(1, Math.ceil(ny / MAX_LINES)), rows = lineRows(ny);
     const stops = lineStops(cat, p);
@@ -583,6 +588,15 @@ export class Center {
     return best;
   }
 
+  // Measured point k of a plot: its position `i` in X and the lines it is on. On a line shown there and back, the one of
+  // its direction (none when that isn't shown; a difference is both).
+  point(c, k) {
+    if (!c.loop) return { i: k, lines: c.live, back: false };
+    const { n, half } = c.loop, back = k >= half;
+    const on = c.live.find(l => l.way === 'difference' || (l.way === 'forward' ? !back : k >= n - half));
+    return { i: back ? n - 1 - k : k, lines: on ? [on] : [], back: back && c.live.length > 1 };
+  }
+
   // ── the HTML layer ─────────────────────────────────────────────────
   overlays() { for (const c of this.cards.values()) this.overlay(c); }
 
@@ -605,16 +619,18 @@ export class Center {
     let html = '';
     // Hatching: the part of the sweep axis not measured yet.
     const status = data.status;
-    if (!this.app.run.two_d && status === null && data.total && !p.index && isAxis(cat, p.x) && data.written < c.X.length) {
-      const from = px(c.X[Math.max(0, data.written - 1)]) ?? 0;
-      const to = px(c.X[c.X.length - 1]) ?? 0;
+    const todo = c.loop ? unmeasured(c, data.written) : [data.written - 1, c.X.length - 1];       // positions in X
+    if (!this.app.run.two_d && status === null && data.total && !p.index && isAxis(cat, p.x) && todo[1] !== todo[0]) {
+      const from = px(c.X[Math.max(0, todo[0])]) ?? 0;
+      const to = px(c.X[todo[1]]) ?? 0;
       const a = Math.max(0, Math.min(from, to)), b = Math.min(W, Math.max(from, to));
       if (b > a) html += `<div class="hatch" style="left:${a}px;width:${b - a}px"></div>`;
     }
     // The hovered point: the 1D cursor; on a cut, the pointer over it, else the map cursor; on an independent plot,
     // the pointer over it.
     const cut = e.type === 'cut';
-    const k = !this.app.run.two_d ? s.cur : cut ? (c.hk ?? (this.app.mc.on ? foldAt(cat, p.x, this.app.mc.pos[p.x]) : null)) : (c.hk ?? evPoint(this.app, c, p));   // a saved event: its point
+    const m = !this.app.run.two_d ? s.cur : cut ? (c.hk ?? (this.app.mc.on ? foldAt(cat, p.x, this.app.mc.pos[p.x]) : null)) : (c.hk ?? evPoint(this.app, c, p));   // a saved event: its point
+    const here = Number.isInteger(m) && m >= 0 && c.live ? this.point(c, m) : { i: m, lines: [] }, k = here.i;
     const xText = xv => (isStacked(cat, p.x) && Number.isInteger(xv) ? stackText(cat, p.x, xv) : `${e.x_label} ${fmtNum(xv)}${e.x_unit ? ` ${e.x_unit}` : ''}`);
     const row = c.rows && c.hrow !== null && c.hrow !== undefined ? c.rows.find(q => q.r === c.hrow) : null;
     if (c.rows && s.hover && row && k !== null && k !== undefined && k >= 0 && k < c.X.length) {
@@ -629,11 +645,11 @@ export class Center {
       const g = s.hover ? this.guideAt(p) : null;
       const x = Number.isFinite(g) ? px(g) : NaN;
       if (x >= 0 && x <= W) html += `<div class="cur-guide" style="left:${x}px"></div>`;
-    } else if (s.hover && k !== null && k !== undefined && k >= 0 && k < c.X.length) {
+    } else if (s.hover && k !== null && k !== undefined && k >= 0 && k < c.X.length && here.lines.length) {
       const xv = c.X[k];
       // A cut's lines: the live one (empty while the map cursor is off the map) and one per pin.
       const own = c.blockColours && isStacked(cat, p.x) ? c.blockColours[Math.floor(k / dimOf(cat, partsOf(cat, p.x)[1]).n)] || col : col;
-      const lines = [...c.live.map(l => ({ y: l.y, c: l.shade(own) })).filter(q => !cut || Number.isFinite(q.y[k])), ...(cut ? (c.pinYs || []).filter(q => q.y) : [])];
+      const lines = [...here.lines.map(l => ({ y: l.y, c: l.shade(own) })).filter(q => !cut || Number.isFinite(q.y[k])), ...(cut ? (c.pinYs || []).filter(q => q.y) : [])];
       if (Number.isFinite(xv)) {
         const x = px(xv);
         if (e.sweep_x && x >= 0 && x <= W) html += `<div class="cur-line" style="left:${x}px"></div>`;
@@ -642,15 +658,16 @@ export class Center {
           const y = py(q.y[k]);
           if (x >= -4 && x <= W + 4 && y >= -4 && y <= H + 4) html += `<div class="cur-dot" style="left:${x}px;top:${y}px;background:${q.c}"></div>`;
         }
-        html += `<div class="chip-x mono" style="left:${Math.max(0, Math.min(W, x ?? 0))}px">${esc(xText(xv))}</div>`;
+        html += `<div class="chip-x mono" style="left:${Math.max(0, Math.min(W, x ?? 0))}px">${esc(xText(xv))}${here.back ? ' backward' : ''}</div>`;
       }
       const val = v => (Number.isFinite(v) ? `${fmtNum(v)}${e.y_unit ? ` ${esc(e.y_unit)}` : ''}` : '—');
       if (lines.length) html += `<div class="chip-v mono">${lines.map(q => `<span class="chip-part"><i style="background:${q.c}"></i>${val(q.y[k])}</span>`).join('')}</div>`;
-    } else if (this.app.run.two_d && s.hover) {
-      const g = this.guideAt(p);
+    } else if ((this.app.run.two_d || c.loop) && s.hover) {
+      const g = this.app.run.two_d ? this.guideAt(p) : c.X[k];                       // the cursor is on the direction not shown
       const x = Number.isFinite(g) ? px(g) : NaN;
       if (x >= 0 && x <= W) html += `<div class="cur-guide" style="left:${x}px"></div>`;
     }
+    if (c.loop && c.live.length === 1 && c.live[0].way !== 'forward' && !c.live[0].r.some(Number.isFinite)) html += `<div class="pc-why">${notBack(status)}</div>`;
     if (e.chip.length) html += `<div class="chip-steps mono">${esc(e.chip.join(' → '))}</div>`;
     c.layer.innerHTML = `<div class="pc-clip" style="left:${L}px;top:${T}px;width:${W}px;height:${H}px">${html}</div>`;
     placeStepsChip(c.layer.firstChild, e.chip.length);
@@ -787,6 +804,7 @@ export class Center {
     if (lx < 0 || lx > xa._length || ly < 0 || ly > ya._length) return null;
     const X = c.X, Y = c.Y || c.rows?.[0]?.y, cut = c.entry.type === 'cut' || !!c.rows;
     let best = null, bd = Infinity;
+    if (c.loop) return this.nearestLoop(c, lx, ly);
     if (c.entry.sweep_x) {
       const log = xa.type === 'log', at = v => (log ? Math.log(v) : v), xv = at(xa.p2d(lx));
       for (let i = 0; i < X.length; i++) {                 // a cut by x alone: its live line is empty off the map
@@ -802,6 +820,21 @@ export class Center {
       }
     }
     return best;
+  }
+
+  // On a line shown there and back: the nearest x measured either way, then of the lines the one nearer the pointer.
+  nearestLoop(c, lx, ly) {
+    const { xaxis: xa, yaxis: ya } = c.gd._fullLayout, { n } = c.loop;
+    let best = null, bd = Infinity;
+    for (let i = 0; i < c.X.length; i++) {
+      if (!c.live.some(l => Number.isFinite(l.y[i]))) continue;
+      const d = Math.abs(xa.d2p(c.X[i]) - lx);
+      if (d < bd) { bd = d; best = i; }
+    }
+    if (best === null) return null;
+    const off = l => { const y = ya.d2p(l.y[best]); return Number.isFinite(l.y[best]) && Number.isFinite(y) ? Math.abs(y - ly) : Infinity; };
+    const line = c.live.reduce((a, b) => (off(b) < off(a) ? b : a));
+    return line.way === 'backward' ? n - 1 - best : best;
   }
 
   // ── export ─────────────────────────────────────────────────────────
@@ -822,7 +855,7 @@ export class Center {
       const xa = c.gd._fullLayout.xaxis, ya = c.gd._fullLayout.yaxis;
       // A map card: its canvas image goes under Plotly's (transparent) plot area, and the colour bar beside it.
       const heat = c.kind === 'heat' && !c.canvas.hidden ? { map: c.canvas.toDataURL('image/png'), bar: barExport(c, a) } : null;
-      return { url, title: `Plot ${c.i + 1}`, ways: wayMarks(app.s.plots[c.i]?.cut ? c.ways : []), x: r.left - box.left, y: r.top - box.top, ax: a.left - box.left, ay: a.top - box.top, w: a.width, h: a.height, right: r.right - box.left, bottom: a.bottom - box.top,
+      return { url, title: `Plot ${c.i + 1}`, ways: wayMarks(c.ways), x: r.left - box.left, y: r.top - box.top, ax: a.left - box.left, ay: a.top - box.top, w: a.width, h: a.height, right: r.right - box.left, bottom: a.bottom - box.top,
         fx: xa._offset, fy: ya._offset, fw: xa._length, fh: ya._length, heat };
     }));
     const lanesBox = !this.lanes.hidden && app.ev ? this.lanes.getBoundingClientRect() : null;
@@ -876,7 +909,7 @@ export class Center {
   }
 }
 
-// A cut's directions beside its title, for export: where each swatch and its text go, from the title's start.
+// A line's or cut's directions beside its title, for export: where each swatch and its text go, from the title's start.
 function wayMarks(ways = []) {
   let x = 54;
   return ways.map(w => { const at = { ...w, x, tx: x + (w.colour ? 20 : 0) }; x = at.tx + w.text.length * 6.7 + 12; return at; });
@@ -1015,6 +1048,14 @@ const shade = (colour, k, n) => (k ? mix(colour, '#FFFFFF', n > 2 ? 0.2 + 0.17 *
 
 // Fewer labels on a log y axis than Plotly's own, which puts 6, 7, 8, 9 over each other at about two decades.
 const logTicks = c => Math.max(4, Math.round(c.area.clientHeight / 70));
+
+// The part of a line shown there and back that isn't measured after `written` points, as positions in X: [from, to].
+function unmeasured(c, written) {
+  const { n, half } = c.loop, ways = c.live.map(l => l.way);
+  if (ways[0] === 'forward' && written < half) return [Math.max(0, written - 1), half - 1];
+  if (ways.includes('forward')) return [0, 0];                                  // the way back goes over measured points
+  return [Math.min(half - 1, n - written), 0];
+}
 
 const missing = places => places.reduce((n, v) => n + !Number.isFinite(v), 0);
 

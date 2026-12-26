@@ -41,7 +41,7 @@ export function catalogue(run) {
   if (cats.has(run)) return cats.get(run);
   const axis = run.two_d
     ? run.dims.map(d => ({ id: d.id, name: d.name, unit: d.unit, kind: 'axis', color: '#181817', plot: true, values: d.values, n: d.n, log: d.log, half: d.half }))
-    : run.controllers.map(c => ({ id: c.id, name: c.name, unit: c.unit, kind: 'axis', color: '#181817', plot: true, log: c.log }));
+    : run.controllers.map(c => ({ id: c.id, name: c.name, unit: c.unit, kind: 'axis', color: '#181817', plot: true, log: c.log, n: c.n, half: c.half }));
   const stacks = (run.stacks || []).map(d => ({ id: d.id, name: d.name, unit: null, kind: 'axis', stack: true, parts: d.parts,
     color: '#181817', plot: true, n: d.n, values: Float64Array.from({ length: d.n }, (_, i) => i) }));
   const readouts = run.quantities.map(q => ({ ...q, kind: 'readout' }));
@@ -78,7 +78,7 @@ function kept(was, d, key, valid) {
   const out = {};
   for (const a of ['x', 'y']) {
     const from = [a, a === 'x' ? 'y' : 'x'].find(b => was[b] === d[a]), v = from && was[key]?.[from];
-    if (valid(d[a]).includes(v)) out[a] = v;
+    if (valid(d[a], a).includes(v)) out[a] = v;
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -86,26 +86,30 @@ function kept(was, d, key, valid) {
 // ── there and back ───────────────────────────────────────────────────
 
 // A sweep axis that comes back has a `half`, its number of different values; `values` and `n` are as measured. A map
-// shows its x and y one direction at a time, by position in the half; everything else (stacked axes, lines, sliders,
-// the map cursor) counts positions as measured. `directions` on a map keeps only choices that aren't Both.
+// shows its x and y one direction at a time, by position in the half, and so does a line its x; everything else (stacked
+// axes, multi-line plots, sliders, the cursors) counts positions as measured. `directions` on a plot keeps only choices
+// that aren't Both; a cut shows its map's.
 export const WAYS = [['both', 'Both'], ['forward', 'Forward'], ['backward', 'Backward'], ['difference', 'Difference']];
 export const halfOf = (cat, d) => cat.byId.get(d)?.half || 0;
 // A measured position as a map's: past the turn, the same value on the way there.
 export const foldAt = (cat, d, i) => (onWayBack(cat, d, i) ? cat.byId.get(d).n - 1 - i : i);
 export const onWayBack = (cat, d, i) => halfOf(cat, d) > 0 && i >= halfOf(cat, d);
-export const keepDirections = (cat, was, d) => (d.type !== 'heat' ? undefined
-  : kept(was, d, 'directions', id => (halfOf(cat, id) ? WAYS.slice(1).map(([k]) => k) : [])));
+export const hasDirection = (cat, p, a) => halfOf(cat, p[a]) > 0 && (p.type === 'heat' || (a === 'x' && p.type !== 'multi' && !p.cut && !p.index));
+export const keepDirections = (cat, was, d) => kept(was, d, 'directions', (id, a) => (hasDirection(cat, d, a) ? WAYS.slice(1).map(([k]) => k) : []));
 
-// The directions a map was set to show, `forward − backward`; for both axes `B forward, T backward`.
+// The directions a plot was set to show, `forward − backward`; for both axes `B forward, T backward`.
 function waysText(cat, plot) {
   const set = ['x', 'y'].filter(a => plot.directions?.[a]), say = a => (plot.directions[a] === 'difference' ? 'forward − backward' : plot.directions[a]);
   return set.length === 1 ? say(set[0]) : set.map(a => `${qName(cat, plot[a])} ${say(a)}`).join(', ');
 }
 
-// The plot after one pick in the form (`next`), with its scales.
-function rescale(cat, plot, field, value, next) {
-  const was = field === 'scale_x' || field === 'scale_y' ? { ...plot, scales: { ...plot.scales, [field.at(-1)]: value } } : plot;
-  return { ...next, scales: keepScales(cat, was, next) };          // always there, so that a plot it is assigned to loses its old ones
+// The plot after one pick in the form (`next`), with its scales and directions. `map`: the one a cut was of, whose
+// directions a line made from it keeps.
+function settled(cat, plot, field, value, next, map = null) {
+  const [, key, a] = /^(scale|direction)_([xy])$/.exec(field || '') || [], k = `${key}s`;
+  const was = key ? { ...plot, [k]: { ...plot[k], [a]: value } } : plot;
+  // always there, so that a plot it is assigned to loses its old ones
+  return { ...next, scales: keepScales(cat, was, next), directions: keepDirections(cat, plot.cut && map ? map : was, next) };
 }
 
 // ── plots ────────────────────────────────────────────────────────────
@@ -149,7 +153,7 @@ export const xKey = plot => (plot.index ? `index` : plot.x);
 export function describe(cat, plot) {
   if (plot.type === 'heat') return [`${qName(cat, plot.z)} · ${qName(cat, plot.x)} × ${qName(cat, plot.y)}`, waysText(cat, plot)].filter(Boolean).join(', ');
   if (plot.type === 'multi') return `${qName(cat, plot.y)} vs ${qName(cat, plot.x)} · per ${qName(cat, plot.per)}${plot.waterfall ? ' · waterfall' : ''}`;
-  return `${qName(cat, plot.y)} vs ${plot.index ? 'index' : qName(cat, plot.x)}${plot.cut ? ' · cut' : ''}`;
+  return [`${qName(cat, plot.y)} vs ${plot.index ? 'index' : qName(cat, plot.x)}${plot.cut ? ' · cut' : ''}`, waysText(cat, plot)].filter(Boolean).join(', ');
 }
 
 // The plot list's line: `current vs Vgt`, plus the drawing only when it isn't Auto (polish-01 P1); a multi-line plot
@@ -175,7 +179,7 @@ export function newPlot(run, plots) {
 // The plot's fields after one pick in the form, kept valid (polish-01 P3). Picking for one axis what the other
 // shows swaps them; the index belongs to x only, so a swap (or picking an x) turns it off.
 export function change(run, plot, field, value) {
-  return rescale(catalogue(run), plot, field, value, pick1d(run, plot, field, value));
+  return settled(catalogue(run), plot, field, value, pick1d(run, plot, field, value));
 }
 
 function pick1d(run, plot, field, value) {
@@ -427,6 +431,7 @@ export function settleCuts(run, plots, cursor = {}, gone = null) {
       delete d.map;
       d.at = fixedAt(cat, d, plots, cursor);
       d.steps = stepsFor(gone?.steps, d);
+      d.directions = gone ? keepDirections(cat, gone, d) : undefined;
       return d;
     }
     const x = p.x === m.y ? m.y : m.x;
@@ -512,9 +517,8 @@ export function stopAt(stops, t) {
 
 // The fields of a 2D plot after one pick in the form, kept valid. `cursor` as for newPlot2d.
 export function change2d(run, plots, plot, field, value, cursor = {}) {
-  const cat = catalogue(run), next = pick2d(run, plots, plot, field, value, cursor);
-  const was = /^direction_[xy]$/.test(field) ? { ...plot, directions: { ...plot.directions, [field.at(-1)]: value } } : plot;
-  return { ...rescale(cat, plot, field, value, next), directions: keepDirections(cat, was, next) };
+  const cat = catalogue(run);
+  return settled(cat, plot, field, value, pick2d(run, plots, plot, field, value, cursor), plot.cut ? mapFor(cat, plots, plot) : null);
 }
 
 function pick2d(run, plots, plot, field, value, cursor) {

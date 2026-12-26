@@ -5,7 +5,7 @@
 import { esc } from '../format.js';
 import { icons } from '../icons.js';
 import { openMenu } from '../menu.js';
-import { CMAP_MENU, DRAWS, PALETTE, WAYS, axesOf, catalogue, cmapStops, colorOf, dimOf, dimsOf, gradient, groupOf, halfOf, hiddenOf, isMap, kindOf,
+import { CMAP_MENU, DRAWS, PALETTE, WAYS, axesOf, catalogue, cmapStops, colorOf, dimOf, dimsOf, gradient, groupOf, hasDirection, hiddenOf, isMap, kindOf,
   lineStops, mapFor, mapsOf, qName, readoutGroups, scaleOf, subtitle } from './model.js';
 
 
@@ -58,8 +58,8 @@ function formHtml(app) {
     return `<div class="pf-joined">${field}<button type="button" class="pf-scale${sc.choices.length < 3 ? ' short' : ''}" data-act="f-scale-${a}" data-fid="f-scale-${a}" aria-haspopup="listbox" aria-expanded="false" title="${says}" aria-label="${says}">` +
       `<span>${name}</span>${sc.auto ? '<span class="pf-auto">auto</span>' : ''}<span class="chev-r">${icons.chevDown}</span></button></div>`;
   };
-  // Under an axis that comes back: which direction the map shows.
-  const direction = a => (halfOf(cat, p[a]) ? row(`f-direction-${a}`, 'Direction', wayName(p, a), { aria: `${qName(cat, p[a])} direction: ${wayName(p, a)}` }) : '');
+  // Under an axis that comes back: which direction the plot shows.
+  const direction = a => (hasDirection(cat, p, a) ? row(`f-direction-${a}`, 'Direction', wayName(p, a), { aria: `${qName(cat, p[a])} direction: ${wayName(p, a)}` }) : '');
   // Under the axes, so that both fields have the form's full width for their scale button.
   const swap = (tip = 'Swap x and y') => `<button type="button" class="pf-check pf-swap" data-act="f-swap" data-fid="f-swap">${icons.swap}${tip}</button>`;
   const check = (act, label, on, tip = '') => `<button type="button" class="pf-check" role="checkbox" aria-checked="${on}" data-act="${act}" data-fid="${act}"${tip ? ` title="${tip}"` : ''}><span class="idx-box">${on ? icons.check : ''}</span>${label}</button>`;
@@ -96,7 +96,7 @@ function formHtml(app) {
       <p class="note pf-hint">${esc(KIND_HINT.cut(hiddenOf(cat, p, s.plots), `Plot ${mi + 1}`))}</p>
       ${colour()}`;
   } else {
-    const head = `${kind === 'heat' ? readout() : values()}${component()}`;
+    const head = `${kind === 'heat' || p.directions?.x === 'difference' ? readout() : values()}${component()}`;   // a difference is never log
     if (kind === 'heat') {
       fields = `${head}
         ${scaled(axisRow('f-x', 'X axis', p.x), 'x', 'X axis')}
@@ -125,6 +125,7 @@ function formHtml(app) {
       // P6: 1D "Plot against index" is a checkbox row under X axis, so the X axis row has the full width
       fields = `${head}
         ${scaled(xRow, 'x', 'X axis')}
+        ${direction('x')}
         ${one || !dimOf(cat, p.x) ? swap() : ''}
         ${one ? check('f-index', 'Plot against index', !!p.index, 'Plot against the point number') : `<p class="note pf-hint">${esc(KIND_HINT.line())}</p>`}
         ${colour()}`;
@@ -219,9 +220,8 @@ function scaleMenu(app, anchor, a) {
 const wayName = (p, a) => WAYS.find(([k]) => k === (p.directions?.[a] || 'both'))[1];
 
 function directionMenu(app, anchor, a) {
-  const cur = wayName(app.s.plots[app.ui.form.target], a);
-  const hint = { both: 'side by side', difference: 'forward − backward' };
-  if (a === 'y') hint.both = 'one above the other';
+  const p = app.s.plots[app.ui.form.target], cur = wayName(p, a);
+  const hint = { both: p.type !== 'heat' ? 'two lines' : a === 'x' ? 'side by side' : 'one above the other', difference: 'forward − backward' };
   openMenu(anchor, WAYS.map(([value, name]) => ({ value, current: name === cur, html: `<span>${name}</span>${hint[value] ? `<span class="opt-hint">${hint[value]}</span>` : ''}` })),
     { label: 'Direction', field: true, cls: 'menu-select', onPick: v => app.formChange(`direction_${a}`, v) });
 }

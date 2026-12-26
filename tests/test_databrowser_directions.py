@@ -1,8 +1,10 @@
-"""Heatmaps of a sweep that comes back (``reverse=True``) on the Plot page: how the sweep is split, what the server sends
-for Both, Forward, Backward and Difference, its processing, Copy Python and previews; then, in headless Chrome, the two
+"""Plots of a sweep that comes back (``reverse=True``) on the Plot page, heatmaps and lines: how the sweep is split, what the
+server sends for Both, Forward, Backward and Difference, its processing, Copy Python and previews; then, in headless Chrome, the two
 halves as drawn, the Direction field, the cursor, pins, zooms and cuts on them, and what is saved."""
 
 import asyncio
+import csv
+import io
 import json
 import shutil
 import threading
@@ -13,7 +15,7 @@ import numpy as np
 import pytest
 import zarr
 
-from orchid_databrowser import create_app, plot2d, process
+from orchid_databrowser import create_app, plot2d, plotdata, process, thumbs
 from orchid_databrowser.runs import open_run
 from orchid_databrowser.store import Store
 
@@ -27,6 +29,7 @@ T = np.linspace(1, 5, 5)
 OUT = np.r_[T, T[::-1]]
 FREQ = np.linspace(1e9, 2e9, 7)
 RNG = np.random.default_rng(3)
+A = (np.random.default_rng(7).normal(size=42) + 3).astype(np.float32).astype(np.float64)      # readouts are kept as float32
 HEAT = {"type": "heat", "z": "n", "x": "y", "y": "x"}
 CUTS = [{"type": "line", "y": "n", "x": "y", "cut": True, "map": 0}, {"type": "line", "y": "n", "x": "x", "cut": True, "map": 0}]
 STEPS = [{"op": "smooth", "window": 3, "along": "y"}, {"op": "derivative", "along": "y"}, {"op": "normalize"}]
@@ -50,7 +53,10 @@ def root(tmp_path_factory):
     loop_run(root / "plain", T, UP)
     loop_run(root / "log", T, np.r_[np.geomspace(1, 1e4, 9), np.geomspace(1e4, 1, 9)])
     loop_run(root / "there", T, LOOP, written=21)                         # stopped at the first turn
-    write_sweep(root / "line", LOOP, {"a": {"kind": "scalar", "unit": "nA", "values": np.arange(42.0)}})
+    write_sweep(root / "line", LOOP, {"a": {"kind": "scalar", "unit": "nA", "values": A}, "b": {"kind": "scalar", "unit": "V", "values": A[::-1] ** 2}})
+    write_sweep(root / "line1", ONCE, {"a": {"kind": "scalar", "unit": "nA", "values": A[:41]}})
+    half = write_sweep(root / "stopped", LOOP, {"a": {"kind": "scalar", "unit": "nA", "values": np.where(np.arange(42) < 21, A, np.nan)}})
+    assert half
     write_sweep(root / "cube", LOOP, {"s": {"kind": "trace", "shape": (3, 7), "unit": "V", "values": RNG.normal(size=(42, 3, 7)),
                                              "trailing_dims": [{"name": "gate", "unit": "V", "values": [0.0, 1.0, 2.0]},
                                                                {"name": "freq", "unit": "Hz", "values": FREQ}]}})
@@ -172,14 +178,12 @@ class TestPlanes:
 
     def test_everything_else_keeps_the_measured_order(self, root, raw):
         ps, arrays = series(root, "inner", {**HEAT, "x": "stack:x,y", "y": "x"}, {"type": "line", "y": "n", "x": "stack:x,y"},
-                            {"type": "multi", "y": "n", "x": "y", "per": "x"}, {"type": "line", "y": "n", "x": "y", "at": {"x": 1}},
-                            {"type": "line", "y": "n", "x": "x", "at": {"y": 30}})
+                            {"type": "multi", "y": "n", "x": "y", "per": "x"}, {"type": "line", "y": "n", "x": "x", "at": {"y": 30}})
         assert not ps[0]["ok"]                                            # x is part of the stack
         np.testing.assert_array_equal(arrays[ps[1]["y"]], raw("inner").reshape(-1))
         np.testing.assert_array_equal(arrays[ps[2]["z"]], raw("inner").reshape(-1))
-        np.testing.assert_array_equal(arrays[ps[3]["x"]], LOOP)
-        np.testing.assert_array_equal(arrays[ps[4]["y"]], raw("inner")[:, 30])
-        assert ps[4]["at_text"] == "y = 0.2 V backward"
+        np.testing.assert_array_equal(arrays[ps[3]["y"]], raw("inner")[:, 30])
+        assert "parts" not in ps[3] and ps[3]["at_text"] == "y = 0.2 V backward"
 
     def test_a_slider_still_reaches_every_measured_slice(self, root):
         s = np.asarray(open_run(root / "cube").values("s"), dtype=np.float64)
@@ -247,6 +251,110 @@ class TestPreview:
         assert "directions" not in plot2d.spec_for(open_run(root / "plain"), HEAT, [HEAT])
         spec, thumb, _ = self.thumb(root, "inner", {"type": "multi", "y": "n", "x": "y", "per": "x"})
         assert "directions" not in spec and np.shape(thumb["v"]) == (5, 42)
+
+
+# ── lines ──
+
+LINE = {"y": "a", "x": "x"}
+LINE2 = {"type": "line", "y": "n", "x": "y", "at": {"x": 1}}
+CHOICES = [{}, {"x": "forward"}, {"x": "backward"}, {"x": "difference"}]
+AGAINST_X = [{"op": "smooth", "window": 3}, {"op": "background"}, {"op": "derivative"}]
+
+
+def lines_of(a, directions, half=21):
+    """The lines a plot shows of ``a`` (as measured), forward first."""
+    there, back = a[:half], a[::-1][:half]
+    return {None: [there, back], "forward": [there], "backward": [back], "difference": [there - back]}[directions.get("x")]
+
+
+def line_series(root, run, plot, selected=0):
+    """One line plot from the server of its page: 1D or 2D."""
+    r = open_run(root / run)
+    head, arrays = (plot2d if plot2d.is_two_d(r) else plotdata).plot_series(r, [plot], selected)
+    return head["plots"][0], arrays
+
+
+@pytest.fixture(scope="module")
+def cases(raw):
+    """(run, plot, the readout's values along x as measured, x's name)."""
+    return [("line", LINE, A, "x"), ("line1", LINE, A[:41], "x"), ("inner", LINE2, raw("inner")[1], "y"), ("once", LINE2, raw("once")[1], "y")]
+
+
+class TestLines:
+    @pytest.mark.parametrize("directions", CHOICES, ids=lambda d: d.get("x", "both"))
+    @pytest.mark.parametrize("steps", [[], AGAINST_X], ids=["raw", "steps"])
+    def test_a_line_per_direction_each_processed_and_measured_by_itself(self, root, cases, directions, steps):
+        for run, plot, a, _ in cases:
+            e, arrays = line_series(root, run, {**plot, "directions": directions, "steps": steps})
+            want = lines_of(a, directions)
+            np.testing.assert_array_equal(arrays[e["x"]], UP)
+            assert len(e["parts"]) == len(want) and e["n"] == a.size and e["difference"] is (directions.get("x") == "difference")
+            for part, w in zip(e["parts"], want, strict=True):
+                np.testing.assert_array_equal(arrays[part["raw"]], w)
+                np.testing.assert_allclose(arrays[part["y"]], process.apply(steps, w, UP))
+                assert part["measure_raw"]["at"] == process.measure(w, UP)["at"] and ("slope" in part) is bool(steps)
+            assert (e["y"], e["raw"], e["measure_raw"]) == tuple(e["parts"][0][k] for k in ("y", "raw", "measure_raw"))
+
+    def test_names(self, root):
+        e, _ = line_series(root, "line", {**LINE, "directions": {"x": "difference"}})
+        assert (e["y_label"], e["y_unit"], [p["name"] for p in e["parts"]]) == ("Δ a", "nA", ["forward − backward"])
+        e, _ = line_series(root, "inner", {**LINE2, "directions": {"x": "difference"}, "steps": [{"op": "derivative"}]})
+        assert e["y_label"] == "dΔ n/dy"
+
+    def test_the_index_and_a_readout_on_x_keep_the_measured_order(self, root):
+        for plot, x in (({"y": "a", "index": True, "x": "x"}, np.arange(42)), ({"y": "a", "x": "b"}, A[::-1] ** 2), ({"y": "x", "x": "a"}, A)):
+            e, arrays = line_series(root, "line", {**plot, "directions": {"x": "forward"}})
+            np.testing.assert_allclose(arrays[e["x"]], x, rtol=1e-6)
+            assert "parts" not in e
+
+    def test_the_page_hears_of_it(self, root):
+        assert plotdata.describe_run(open_run(root / "line"), "line")["controllers"][0]["half"] == 21
+        assert plotdata.describe_run(open_run(root / "line1"), "line1")["controllers"][0]["half"] == 21
+        assert "half" not in plotdata.describe_run(open_run(root / "inner"), "inner")["controllers"]
+
+    def test_a_way_back_not_measured_is_empty(self, root):
+        for way in ("backward", "difference"):
+            e, arrays = line_series(root, "stopped", {**LINE, "directions": {"x": way}})
+            assert np.isnan(arrays[e["y"]]).all() and e["measure"]["at"] is None
+
+    @pytest.mark.parametrize("directions", CHOICES, ids=lambda d: d.get("x", "both"))
+    @pytest.mark.parametrize("steps", [[], AGAINST_X], ids=["raw", "steps"])
+    def test_copy_python_gives_the_lines_of_the_page(self, root, cases, directions, steps):
+        for run, plot, a, _ in cases:
+            plot = {**plot, "directions": directions, "steps": steps}
+            r = open_run(root / run)
+            e, arrays = line_series(root, run, plot)
+            text = (plot2d if plot2d.is_two_d(r) else plotdata).python_text(str(root / run), r, [plot])
+            scope: dict = {}
+            exec(compile(text, "<copied>", "exec"), scope)
+            np.testing.assert_array_equal(scope["x1"], UP)
+            for part in e["parts"]:
+                np.testing.assert_allclose(scope["y1" if directions else f"y1_{part['x']}"], arrays[part["y"]])
+
+    def test_copy_python_reads_as_plain_numpy(self, root):
+        text = plotdata.python_text("r", open_run(root / "line"), [LINE])
+        assert "x1 = x[:21]" in text and "y1_forward = a[:21]" in text and "y1_backward = a[:20:-1]" in text
+        text = plotdata.python_text("r", open_run(root / "line"), [{**LINE, "directions": {"x": "difference"}}])
+        assert "y1 = a[:21] - a[:20:-1]" in text and "# Plot 1: Δ a (nA) against x (V), forward − backward" in text
+
+    @pytest.mark.parametrize("directions", CHOICES, ids=lambda d: d.get("x", "both"))
+    def test_previews(self, root, cases, directions):
+        """In the order of measurement for both; a preview saved before is drawn as before."""
+        for run, plot, a, x in cases:
+            r = open_run(root / run)
+            two = plot2d.is_two_d(r)
+            plot = {**plot, "directions": directions, "steps": [{"op": "derivative"}]}
+            spec = plot2d.spec_for(r, plot, [plot]) if two else plotdata.spec_for(r, plot)
+            assert spec["directions"] == directions
+            made = [process.derivative(w, UP) for w in lines_of(a, directions)]
+            want = made[0] if len(made) == 1 else np.r_[made[0], made[1][::-1][42 - a.size:]]
+            draw = lambda s: plot2d.spec_thumb(r, s, 200) if two else plotdata.spec_thumb(r, s, 200, thumbs._scale)
+            thumb, label = draw(json.loads(json.dumps(spec)))
+            assert len(thumb["v"]) == a.size if not directions else 21
+            assert (thumb["min"], thumb["max"]) == pytest.approx((want.min(), want.max()))
+            assert (directions.get("x", "forward").replace("difference", "forward − backward") in label) is bool(directions)
+            old = {k: v for k, v in spec.items() if k != "directions"}
+            assert len(draw(old)[0]["v"]) == a.size and draw(old)[0]["max"] == pytest.approx(np.nanmax(process.derivative(a, np.asarray(r.axes[x].values))))
 
 
 # ── the page ──
@@ -366,10 +474,14 @@ class TestPage:
         legend = "document.querySelectorAll('.pc-legend')[0].textContent"
         assert page("inner", [HEAT, *CUTS], until=legend) == "forwardbackward"
 
-    def test_measurements_follow_the_half_under_the_pointer(self, page):
+    def test_a_cut_is_measured_in_each_direction(self, page):
         where = "document.querySelector('.rt-meas').textContent.match(/On the cut at .*$/)?.[0] ?? null"
-        for u, way in ((-1, "forward"), (1, "backward")):
-            assert page("inner", [HEAT, *CUTS], "window.plotApp.select(1)", pointer(u, 3), until=where) == f"On the cut at x 3 V, {way}."
+        ways = "[...document.querySelectorAll('.meas-way')].map(r => r.textContent)"
+        both, names = page("inner", [HEAT, *CUTS], "window.plotApp.select(1)", pointer(-1, 3), until=f"[{where}, {ways}]")
+        assert both == "On the cut at x 3 V." and names == ["forward", "backward"]
+        one = {**HEAT, "directions": {"x": "backward"}}
+        both, names = page("inner", [one, *CUTS], "window.plotApp.select(1)", pointer(-1, 3), until=f"[{where}, {ways}]")
+        assert both == "On the cut at x 3 V, backward." and names == []
 
     def test_a_pin_shows_on_both_halves_and_is_a_value(self, page):
         pin = pointer(1.5 * STEP, 3, "pointermove pointerdown pointerup")
@@ -418,3 +530,104 @@ class TestPage:
         grab = "{ const o = URL.createObjectURL; URL.createObjectURL = b => { b.text().then(t => { window.svg = t; }); return o(b); }; }"
         svg = page(run, [HEAT, CUTS[0]], grab, "document.querySelector('[data-act=export]').click(); [...document.querySelectorAll('.menu .menu-opt')].find(o => o.textContent.includes('SVG')).click()", until="window.svg ?? null")
         assert all(f">{n}</text>" in svg for n in names)
+
+
+CURVES = "[...document.querySelectorAll('.pc-plot')].map(g => g.data.map(t => [t.line.color, [...t.x], [...t.y]]))"
+LAYER = "[...document.querySelectorAll('.pc')].map(c => [c.querySelectorAll('.cur-dot').length, c.querySelector('.chip-x')?.textContent ?? '', c.querySelector('.chip-v')?.textContent ?? ''])"
+STATE1 = "(p => [p.x, p.y, p.index, p.directions ?? null])(window.plotApp.s.plots[0])"
+
+
+class TestLinesOnThePage:
+    def test_two_shades_and_a_legend(self, page, raw):
+        for run, plot, a in (("line", LINE, A), ("inner", LINE2, raw("inner")[1])):
+            [(back, there)], legend = page(run, [plot], until=f"[{CURVES}, document.querySelector('.pc-legend').textContent]")
+            assert [back[0], there[0], legend] == ["#80b9d9", "#0072B2", "forwardbackward"]            # the way there on top
+            np.testing.assert_allclose(there[2], a[:21], rtol=1e-6)
+            np.testing.assert_allclose(back[2], a[:20:-1], rtol=1e-6)
+            np.testing.assert_allclose(back[1], UP, atol=1e-6)
+
+    def test_the_field(self, page):
+        form = "window.plotApp.openForm(0)"
+        fields = "[...document.querySelectorAll('.pl-form [data-fid]')].map(b => b.dataset.fid).filter(f => /f-(x|direction-.|scale-y)$/.test(f))"
+        assert page("line", [LINE], form, until=fields) == ["f-scale-y", "f-x", "f-direction-x"]
+        assert page("inner", [LINE2], form, until=fields) == ["f-scale-y", "f-x", "f-direction-x"]
+        assert page("line", [{**LINE, "directions": {"x": "difference"}}], form, until=fields) == ["f-x", "f-direction-x"]
+        for plot in ({**LINE, "index": True}, {"y": "a", "x": "b"}, {"y": "x", "x": "a"}):
+            assert "f-direction-x" not in page("line", [plot], form, until=fields)
+        for plot in ({**LINE2, "x": "x"}, {**LINE2, "x": "stack:x,y"}, {"type": "multi", "y": "n", "x": "y", "per": "x"}):
+            assert "f-direction-x" not in page("inner", [plot], form, until=fields)
+
+    def test_a_choice_is_drawn_and_saved(self, page):
+        form = "window.plotApp.openForm(0)"
+        what = f"[{STATE1}, decodeURIComponent(location.hash).includes('directions'), document.querySelector('.pl-sub').textContent, document.querySelector('.pc-plot').data.length, document.querySelector('.pc-plot')._fullLayout.yaxis.title.text]"
+        for run, plot, x, y in (("line", LINE, "x", "a"), ("inner", LINE2, "y", "n")):
+            unit = " (nA)" if y == "a" else ""
+            assert page(run, [plot], form, choose("x", "Difference"), until=what) == [[x, y, False, {"x": "difference"}], True, f"{y} vs {x}, forward − backward", 1, f"Δ {y}{unit}"]
+            assert page(run, [plot], form, choose("x", "Backward"), choose("x", "Both"), until=what) == [[x, y, False, None], False, f"{y} vs {x}", 2, f"{y}{unit}"]
+            assert page(run, [plot], form, choose("x", "Backward"), "window.plotApp.cancelForm()", until=what)[0] == [x, y, False, None]
+        one = {**LINE, "directions": {"x": "forward"}}
+        assert page("line", [one], "window.plotApp.swapAxes(0)", until=STATE1) == ["a", "x", False, None]
+        assert page("line", [one], form, "window.plotApp.formChange('index', true)", until=STATE1) == ["x", "a", True, None]
+
+    def test_a_cut_made_a_line_keeps_the_direction_of_its_map(self, page):
+        state = "(p => [p.cut, p.directions ?? null])(window.plotApp.s.plots[1])"
+        steps = ("window.plotApp.openForm(1)", "window.plotApp.formChange('type', 'line')")
+        assert page("inner", [{**HEAT, "directions": {"x": "backward"}}, CUTS[0]], *steps, until=state) == [False, {"x": "backward"}]
+        assert page("inner", [{**HEAT, "directions": {"x": "backward"}}, CUTS[0]], "window.plotApp.remove(0)", until="(p => [p.cut, p.directions ?? null])(window.plotApp.s.plots[0])") == [False, {"x": "backward"}]
+
+    def test_hover_picks_the_point_of_the_nearer_line(self, page):
+        """The same measured point in every plot: on the loop, against the index and against another readout."""
+        plots = [LINE, {**LINE, "index": True}, {"y": "a", "x": "b"}]
+        for k, back in ((6, ""), (35, " backward")):                             # both at x = −0.8
+            cur, layer = page("line", plots, pointer(UP[6], A[k]), until=f"[window.plotApp.s.cur, {LAYER}]")
+            assert cur == k and [n for n, _, _ in layer] == [1, 1, 1]
+            assert layer[0][1] == f"x −0.8 V{back}" and layer[1][1] == f"index {k}"
+            assert len({v for _, _, v in layer}) == 1
+
+    def test_the_cursor_on_the_direction_not_shown(self, page):
+        one = [{**LINE, "directions": {"x": "forward"}}, {**LINE, "directions": {"x": "backward"}}, {**LINE, "directions": {"x": "difference"}}]
+        got = page("line", one, "window.plotApp.setCursor(35)", until=f"[{LAYER}.map(q => q[0]), document.querySelectorAll('.cur-guide').length]")
+        assert got == [[0, 1, 1], 1]
+        assert page("line", one[1:2], pointer(UP[6], A[35]), until="window.plotApp.s.cur") == 35
+        assert page("line1", one[1:2], "window.plotApp.setCursor(20)", until=f"{LAYER}[0][0]") == 1      # the turning point is on both
+
+    def test_arrow_keys_go_through_every_measured_point(self, page):
+        key = "document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}))"
+        assert page("line", [LINE], "window.plotApp.setCursor(19)", *[key] * 3, until="window.plotApp.s.cur") == 22
+
+    def test_measured_in_each_direction(self, page):
+        table = "[...document.querySelectorAll('#meas-body tbody')].map(b => [...b.rows].map(r => r.textContent))"
+        got = page("line", [LINE], "window.plotApp.openPanel('meas')", until=table)
+        assert [b[0] for b in got] == ["forward", "backward"]
+        for b, w in zip(got, lines_of(A, {})):
+            at = float(b[1].replace("−", "-").replace("Peak at", "").replace("Dip at", "").split()[0])
+            assert at == pytest.approx(process.measure(w, UP)["at"])
+        one = page("line", [{**LINE, "directions": {"x": "forward"}}], until=table)
+        assert len(one) == 1 and len(one[0]) == 4
+
+    def test_csv_in_the_order_of_measurement_with_the_direction(self, page):
+        rows = lambda text: list(csv.reader(io.StringIO(text)))
+        for run in ("line", "line1"):
+            got = rows(page(run, [LINE, {**LINE, "index": True}], until="window.plotApp.csv()"))
+            n = 42 if run == "line" else 41
+            assert got[0] == ["Plot 1 x (V)", "Plot 1 direction", "Plot 1 a (nA)", "Plot 2 index", "Plot 2 a (nA)"] and len(got) == n + 1
+            assert [r[1] for r in got[1:]] == ["forward"] * 21 + ["backward"] * (n - 21)
+            np.testing.assert_allclose([float(r[2]) for r in got[1:]], A[:n], rtol=1e-6)
+            np.testing.assert_allclose([float(r[0]) for r in got[1:]], LOOP if run == "line" else ONCE, atol=1e-6)
+        got = rows(page("line", [{**LINE, "directions": {"x": "backward"}}], until="window.plotApp.csv()"))
+        assert [r[2] == "" for r in got[1:]] == [True] * 21 + [False] * 21 and float(got[-1][2]) == pytest.approx(A[-1])
+        got = rows(page("line", [{**LINE, "directions": {"x": "difference"}}], until="window.plotApp.csv()"))
+        assert len(got) == 22 and len(got[0]) == 2
+        got = rows(page("inner", [LINE2], until="window.plotApp.csv()"))
+        assert len(got) == 43 and got[-1][1] == "backward"
+
+    def test_a_run_being_measured(self, page):
+        note = "document.querySelector('.pc .pc-why')?.textContent ?? 'none'"
+        hatch = "(h => h ? h.offsetWidth / document.querySelector('.pc-plot')._fullLayout.xaxis._length : 0)(document.querySelector('.hatch'))"
+        live = "window.plotApp.data.status = null; window.plotApp.data.written = %d; window.plotApp.setCursor(1)"
+        back = {**LINE, "directions": {"x": "backward"}}
+        assert page("stopped", [back], live % 21, until=note) == "The way back is not measured yet"
+        assert page("stopped", [back], until=note) == "The way back was not measured"
+        assert page("stopped", [LINE], live % 21, until=note) == "none"
+        for plot, written, part in ((LINE, 11, 0.5), (LINE, 30, 0), (back, 11, 1), (back, 32, 0.5)):
+            assert page("line", [plot], live % written, until=hatch) == pytest.approx(part, abs=0.01)

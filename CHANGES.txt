@@ -26,3 +26,12 @@ Changes
    Copy Python, the CSV, exports and new previews follow. Such runs open on Both, also from a saved workspace; a
    preview saved before is drawn as before until Plot 1 changes. Stacked axes, sliders and independent lines keep the
    order of measurement. Choices are saved as "directions" with each plot in workspace.json (still version 3).
+
+5. Lines of sweeps that come back (reverse=True), on the 1D and the 2D page. A line against such an axis has the
+   Direction field of item 4: Both (the default) draws the way there in the plot's colour and the way back in a lighter
+   shade, with a legend; Forward, Backward and Difference (forward - backward) draw one line. Each direction is
+   processed and measured by itself, so a peak is found on each; the measurements of a map's cuts now list every
+   direction too, instead of the one under the pointer. Hovering takes the nearer line and stays one measured point in
+   every plot. The CSV has a direction column, in the order of measurement. Copy Python and new previews follow.
+   Such plots open on Both, also from a saved workspace. Against the index or another readout, on stacked axes and in
+   multi-line plots nothing changes. Choices are saved as "directions" (workspace.json still version 3).
