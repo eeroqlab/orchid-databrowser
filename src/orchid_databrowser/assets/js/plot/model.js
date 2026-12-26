@@ -40,7 +40,7 @@ const cats = new WeakMap();
 export function catalogue(run) {
   if (cats.has(run)) return cats.get(run);
   const axis = run.two_d
-    ? run.dims.map(d => ({ id: d.id, name: d.name, unit: d.unit, kind: 'axis', color: '#181817', plot: true, values: d.values, n: d.n, log: d.log }))
+    ? run.dims.map(d => ({ id: d.id, name: d.name, unit: d.unit, kind: 'axis', color: '#181817', plot: true, values: d.values, n: d.n, log: d.log, half: d.half }))
     : run.controllers.map(c => ({ id: c.id, name: c.name, unit: c.unit, kind: 'axis', color: '#181817', plot: true, log: c.log }));
   const stacks = (run.stacks || []).map(d => ({ id: d.id, name: d.name, unit: null, kind: 'axis', stack: true, parts: d.parts,
     color: '#181817', plot: true, n: d.n, values: Float64Array.from({ length: d.n }, (_, i) => i) }));
@@ -72,13 +72,34 @@ export const isLog = (cat, p, a) => !!scaleOf(cat, p, a)?.log;
 
 // The scales plot `d` keeps of plot `was`: a choice belongs to what the axis shows, so it follows a swap and goes
 // when something else is picked. With `was` a saved plot, its valid choices.
-export function keepScales(cat, was, d) {
+export const keepScales = (cat, was, d) => kept(was, d, 'scales', id => scalesFor(cat.byId.get(id)).slice(1));
+
+function kept(was, d, key, valid) {
   const out = {};
   for (const a of ['x', 'y']) {
-    const from = [a, a === 'x' ? 'y' : 'x'].find(b => was[b] === d[a]), v = from && was.scales?.[from];
-    if (scalesFor(cat.byId.get(d[a])).slice(1).includes(v)) out[a] = v;
+    const from = [a, a === 'x' ? 'y' : 'x'].find(b => was[b] === d[a]), v = from && was[key]?.[from];
+    if (valid(d[a]).includes(v)) out[a] = v;
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+// ── there and back ───────────────────────────────────────────────────
+
+// A sweep axis that comes back has a `half`, its number of different values; `values` and `n` are as measured. A map
+// shows its x and y one direction at a time, by position in the half; everything else (stacked axes, lines, sliders,
+// the map cursor) counts positions as measured. `directions` on a map keeps only choices that aren't Both.
+export const WAYS = [['both', 'Both'], ['forward', 'Forward'], ['backward', 'Backward'], ['difference', 'Difference']];
+export const halfOf = (cat, d) => cat.byId.get(d)?.half || 0;
+// A measured position as a map's: past the turn, the same value on the way there.
+export const foldAt = (cat, d, i) => (onWayBack(cat, d, i) ? cat.byId.get(d).n - 1 - i : i);
+export const onWayBack = (cat, d, i) => halfOf(cat, d) > 0 && i >= halfOf(cat, d);
+export const keepDirections = (cat, was, d) => (d.type !== 'heat' ? undefined
+  : kept(was, d, 'directions', id => (halfOf(cat, id) ? WAYS.slice(1).map(([k]) => k) : [])));
+
+// The directions a map was set to show, `forward − backward`; for both axes `B forward, T backward`.
+function waysText(cat, plot) {
+  const set = ['x', 'y'].filter(a => plot.directions?.[a]), say = a => (plot.directions[a] === 'difference' ? 'forward − backward' : plot.directions[a]);
+  return set.length === 1 ? say(set[0]) : set.map(a => `${qName(cat, plot[a])} ${say(a)}`).join(', ');
 }
 
 // The plot after one pick in the form (`next`), with its scales.
@@ -126,7 +147,7 @@ export function drawMode(cat, plot, n = 0) {
 export const xKey = plot => (plot.index ? `index` : plot.x);
 
 export function describe(cat, plot) {
-  if (plot.type === 'heat') return `${qName(cat, plot.z)} · ${qName(cat, plot.x)} × ${qName(cat, plot.y)}`;
+  if (plot.type === 'heat') return [`${qName(cat, plot.z)} · ${qName(cat, plot.x)} × ${qName(cat, plot.y)}`, waysText(cat, plot)].filter(Boolean).join(', ');
   if (plot.type === 'multi') return `${qName(cat, plot.y)} vs ${qName(cat, plot.x)} · per ${qName(cat, plot.per)}${plot.waterfall ? ' · waterfall' : ''}`;
   return `${qName(cat, plot.y)} vs ${plot.index ? 'index' : qName(cat, plot.x)}${plot.cut ? ' · cut' : ''}`;
 }
@@ -479,7 +500,7 @@ export function lineStops(cat, plot) {
   return plot.rev ? st.reverse() : st;
 }
 const hex = v => v.toString(16).padStart(2, '0');
-function mix(a, b, t) {
+export function mix(a, b, t) {
   const A = rgb(a), B = rgb(b);
   return `#${A.map((v, i) => hex(Math.round(v + (B[i] - v) * t))).join('')}`;
 }
@@ -491,7 +512,9 @@ export function stopAt(stops, t) {
 
 // The fields of a 2D plot after one pick in the form, kept valid. `cursor` as for newPlot2d.
 export function change2d(run, plots, plot, field, value, cursor = {}) {
-  return rescale(catalogue(run), plot, field, value, pick2d(run, plots, plot, field, value, cursor));
+  const cat = catalogue(run), next = pick2d(run, plots, plot, field, value, cursor);
+  const was = /^direction_[xy]$/.test(field) ? { ...plot, directions: { ...plot.directions, [field.at(-1)]: value } } : plot;
+  return { ...rescale(cat, plot, field, value, next), directions: keepDirections(cat, was, next) };
 }
 
 function pick2d(run, plots, plot, field, value, cursor) {
@@ -638,6 +661,9 @@ export function dimText(cat, d, i, sep = ' ') {
   if (q.stack) return stackText(cat, d, i, sep);
   return `${q.name}${sep}${fmtNum(q.values[i])}${q.unit ? ` ${q.unit}` : ''}`;
 }
+
+// A slider's position: past the turn of an axis that comes back it says so, `B 1.2 T backward`.
+export const slideText = (cat, d, i, sep = ' ') => dimText(cat, d, i, sep) + (onWayBack(cat, d, i) ? ' backward' : '');
 
 // A point of a stacked axis by both its values, `Vsd −4.5 mV · Vgt 0.1 V`: no `#42 ·` index, in chips and
 // Measurements alike (polish-01 B4 and its follow-up).

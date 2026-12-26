@@ -32,6 +32,13 @@ and draws every row; its steps run along x on each line, and Normalize over all 
 middle. A cut belongs to a map (``"map"``: the heatmap's index in the plot list, else the first heatmap); it shows that
 map's readout along the map's X or Y, and takes its position along the other map axis from the map cursor.
 
+A sweep axis that comes back (``reverse=True``) has a ``half``: the number of its different values. A map (and so its
+cuts) shows such an axis one direction at a time, the way back turned around, so that both have the same
+coordinates and every step, pin and cut works on one direction alone. ``"directions": {"x": "forward"}`` on the
+heatmap chooses ``forward``, ``backward`` or ``difference`` (forward − backward, taken before the steps); without it both
+are shown, as separate planes (``parts``). Everywhere else (stacked axes, lines, sliders, ``at``) the axis stays as it was
+measured, there and back.
+
 Steps belong to a plot. A heatmap's steps name the map axis they run along (``"along": "Vgt"``, its X or Y);
 Normalize runs over the map. A cut has no steps of its own: it is a row or column of its map, so it shows the map's
 steps. An independent plot's steps run against its x, as in 1D.
@@ -48,6 +55,7 @@ from collections import OrderedDict
 import numpy as np
 
 from . import process
+from .runs import comes_back
 from .plotdata import (RESERVED, SLOTS, TIME, _clean, _ident, _is_text, _pystr, _unit, label_call, label_values,
                        labels_of, text_axes, trailing_names)
 
@@ -76,8 +84,20 @@ def _scaled(values: np.ndarray, unit: str | None) -> tuple[np.ndarray, str | Non
     return values, unit, 1.0
 
 
+def there_and_back(values) -> int | None:
+    """How many values a sweep that goes there and back has on the way there (a turning point measured once belongs to
+    both ways); None for any other sweep, as one that turns more than once. The same rule as orchid's live viewer."""
+    v = np.asarray(values)
+    if v.ndim != 1 or v.size < 3 or v.dtype.kind not in "fiu" or not comes_back(v):
+        return None
+    half = (v.size + 1) // 2
+    steps = np.diff(v[:half].astype(np.float64))
+    return half if (steps > 0).all() or (steps < 0).all() else None
+
+
 def dims(run) -> dict[str, dict]:
-    """Every swept dimension of a gridded run, by id: ``{"id", "name", "unit", "values", "n", "source", "factor"}``.
+    """Every swept dimension of a gridded run, by id: ``{"id", "name", "unit", "values", "n", "source", "factor"}``,
+    and ``half`` for a sweep that comes back (see the top of this file).
     ``source`` says where Copy Python reads the coordinates: ``("axis", controller)``, ``("time",)`` (a monitor's
     samples, seconds from the first) or ``("trailing", readout, name)``."""
     out: dict[str, dict] = {}
@@ -87,14 +107,19 @@ def dims(run) -> dict[str, dict]:
         out[TIME] = {"id": TIME, "name": TIME, "unit": "s", "values": t, "n": int(t.size), "source": ("time",),
                      "factor": 1.0, "grid": 0}
     by_dim: dict[int, object] = {}
+    together: dict[int, list] = {}
     for a in ([] if run.kind == "monitor" else run.axes.values()):
         by_dim.setdefault(a.dim, a)
+        together.setdefault(a.dim, []).append(a.values)
     for d in sorted(by_dim):
         a = by_dim[d]
         unit = _unit(run.control_units.get(a.name, a.unit))
         values, unit, k = _scaled(np.asarray(a.values, dtype=np.float64), unit)
         out[a.name] = {"id": a.name, "name": a.name, "unit": unit, "values": values, "n": int(values.size),
                        "source": ("axis", a.name), "factor": k, "grid": d}
+        half = there_and_back(values) if comes_back(*together[d]) else None       # every controller on it comes back
+        if half is not None:
+            out[a.name]["half"] = half
     for r in run.readouts.values():
         coords_of = run.trailing_coords.get(r.name) or {}
         lab = labels_of(run, r)
@@ -202,12 +227,13 @@ def fits(D: dict, q: dict, d) -> bool:
 
 def describe(run) -> dict:
     """The 2D part of ``/api/plot/run``: the dimensions (``log``: whether Auto draws them on a log scale, None when there
-    is no scale to choose, as for time and an index), the stacked axes (without their index values) and the readouts."""
+    is no scale to choose, as for time and an index; ``half``: only for a sweep that comes back), the stacked axes (without their index values) and the readouts."""
     D = dims(run)
     return {"two_d": True,
             "dims": [{"id": d["id"], "name": d["name"], "unit": d["unit"], "n": d["n"],
                       "log": None if d["source"][0] in ("time", "index") else process.auto_log(d["values"]),
-                      "values": [float(v) for v in d["values"]]} for d in D.values()],
+                      "values": [float(v) for v in d["values"]], **({"half": d["half"]} if "half" in d else {})}
+                     for d in D.values()],
             "stacks": [{"id": d["id"], "name": d["name"], "n": d["n"], "parts": list(d["parts"])} for d in stacks(D).values()],
             "quantities": readouts(run, D)}
 
@@ -264,8 +290,9 @@ class _Ctx:
             self._raw[rid] = hit
         return self._raw[rid]
 
-    def coords(self, dim) -> np.ndarray:
-        return self.D[dim]["values"]
+    def coords(self, dim, way: str | None = None) -> np.ndarray:
+        """The coordinates of a dimension; with ``way``, of one direction (the same for both)."""
+        return self.D[dim]["values"] if way is None else self.D[dim]["values"][:self.D[dim]["half"]]
 
     def index(self, at: dict, dim: str) -> int:
         n = self.D[dim]["n"]
@@ -274,6 +301,46 @@ class _Ctx:
         except (TypeError, ValueError):
             i = n // 2
         return max(0, min(n - 1, i))
+
+
+# ── there and back ───────────────────────────────────────────────────
+
+WAYS = {"forward": "forward", "backward": "backward", "difference": "forward − backward"}
+
+
+def map_parts(ctx: _Ctx, plot: dict) -> list[dict]:
+    """The planes a heatmap shows, by the direction of its axes: one, or with an axis that comes back shown both ways
+    two (four for both axes), forward first, x fastest. Each ``{"x", "y", "ways", "name"}``: the direction along x and y
+    (None when the axis doesn't come back), the same by dimension, and its name (``backward``, ``B forward, T backward``)."""
+    chosen = plot.get("directions") if isinstance(plot.get("directions"), dict) else {}
+
+    def ways(a):
+        if "half" not in ctx.D[plot[a]]:
+            return [None]
+        return [chosen[a]] if chosen.get(a) in WAYS else ["forward", "backward"]
+
+    out = []
+    for wy in ways("y"):
+        for wx in ways("x"):
+            by = {plot[a]: w for a, w in (("x", wx), ("y", wy)) if w is not None}
+            name = ", ".join(f"{d} {WAYS[w]}" for d, w in by.items()) if len(by) > 1 else "".join(WAYS[w] for w in by.values())
+            out.append({"x": wx, "y": wy, "ways": by, "name": name})
+    return out
+
+
+def _spans(n: int, half: int) -> tuple[slice, slice]:
+    """The way there, and the way back in the order of the way there."""
+    return slice(0, half), slice(n - 1, n - 1 - half, -1)
+
+
+def one_way(a: np.ndarray, axis: int, half: int, way: str) -> np.ndarray:
+    """One direction of an array along an axis that comes back, or forward − backward."""
+    there, back = (a[(slice(None),) * axis + (s,)] for s in _spans(a.shape[axis], half))
+    return there if way == "forward" else back if way == "backward" else there - back
+
+
+def _delta(name: str, ways: dict) -> str:
+    return f"Δ {name}" if "difference" in ways.values() else name
 
 
 def _trim_cache() -> None:
@@ -335,21 +402,25 @@ def block_plan(q: dict, keep: list[str], steps: list[dict], plane: tuple[str, ..
     return [d for d in q["dims"] if d in need]
 
 
-def processed(ctx: _Ctx, rid: str, keep: list[str], at: dict, steps: list[dict], plane: tuple[str, ...]) -> np.ndarray:
+def processed(ctx: _Ctx, rid: str, keep: list[str], at: dict, steps: list[dict], plane: tuple[str, ...],
+              ways: dict | None = None) -> np.ndarray:
     """``rid`` with its (resolved) steps, as an array over ``keep`` (in that order) at the slider positions ``at``.
     Steps run on the smallest block that holds what they need, so a line picked from it matches the plane. A stacked
-    axis in ``keep`` (or ``plane``) is processed as its two dimensions, then joined (outer in blocks)."""
-    real = _real(ctx, keep)
-    a = _processed(ctx, rid, real, at, steps, tuple(_real(ctx, plane)))
-    return a.reshape([ctx.D[k]["n"] for k in keep]) if real != list(keep) else a
+    axis in ``keep`` (or ``plane``) is processed as its two dimensions, then joined (outer in blocks). ``ways`` ({dim:
+    way}): one direction of the dimensions in it, picked before the steps."""
+    real, ways = _real(ctx, keep), ways or {}
+    a = _processed(ctx, rid, real, at, steps, tuple(_real(ctx, plane)), ways)
+    return a.reshape([ctx.coords(k, ways.get(k)).size for k in keep]) if real != list(keep) else a
 
 
-def _processed(ctx: _Ctx, rid: str, keep: list[str], at: dict, steps: list[dict], plane: tuple[str, ...]) -> np.ndarray:
+def _processed(ctx: _Ctx, rid: str, keep: list[str], at: dict, steps: list[dict], plane: tuple[str, ...], ways: dict) -> np.ndarray:
     q = ctx.readout(rid)
     order = block_plan(q, keep, steps, plane)
     a = ctx.raw(rid)[tuple(slice(None) if d in order else ctx.index(at, d) for d in q["dims"])]
+    for d, way in ways.items():
+        a = one_way(a, order.index(d), ctx.D[d]["half"], way)
     if steps:
-        axes = {d: (order.index(d), ctx.coords(d)) for d in order}
+        axes = {d: (order.index(d), ctx.coords(d, ways.get(d))) for d in order}
         pl = tuple(order.index(d) for d in plane if d in order) or None
         a = process.apply(steps, a, axes=axes, plane=pl)
     a = np.asarray(a, dtype=np.float64)
@@ -358,9 +429,9 @@ def _processed(ctx: _Ctx, rid: str, keep: list[str], at: dict, steps: list[dict]
     return np.transpose(a, [left.index(d) for d in keep]) if keep != left else a
 
 
-def _label(ctx: _Ctx, q: dict, steps: list[dict], default: str) -> tuple[str, str | None]:
+def _label(ctx: _Ctx, q: dict, steps: list[dict], default: str, ways: dict | None = None) -> tuple[str, str | None]:
     units = {d: ctx.D[d]["unit"] for d in q["dims"]}
-    return process.describe(steps, q["name"], q["unit"], default, units.get(default), units)
+    return process.describe(steps, _delta(q["name"], ways or {}), q["unit"], default, units.get(default), units)
 
 
 def _chip(steps: list[dict]) -> list[str]:
@@ -368,7 +439,9 @@ def _chip(steps: list[dict]) -> list[str]:
 
 
 def _at_text(ctx: _Ctx, at: dict, which: list[str]) -> str:
-    return ", ".join(f"{d} = {_num(ctx.coords(d)[ctx.index(at, d)])}{_u(ctx.D[d]['unit'])}" for d in which)
+    def back(d):                                          # a slider along an axis that comes back says when it is past the turn
+        return " backward" if ctx.index(at, d) >= ctx.D[d].get("half", ctx.D[d]["n"]) else ""
+    return ", ".join(f"{d} = {_num(ctx.coords(d)[ctx.index(at, d)])}{_u(ctx.D[d]['unit'])}{back(d)}" for d in which)
 
 
 def _num(v: float) -> str:
@@ -438,7 +511,8 @@ def plan(ctx: _Ctx, plot: dict, plots: list) -> dict:
             raise KeyError(f"{rid} has no {x} × {y} plane")
         steps = resolve(plot.get("steps"), q, parts(D, x)[-1], parts(D, x) + parts(D, y))
         hidden = [d for d in q["dims"] if d not in parts(D, x) + parts(D, y)]
-        return {"type": "heat", "rid": rid, "q": q, "x": x, "y": y, "steps": steps, "plane": (x, y), "hidden": hidden}
+        return {"type": "heat", "rid": rid, "q": q, "x": x, "y": y, "steps": steps, "plane": (x, y), "hidden": hidden,
+                "parts": map_parts(ctx, plot)}
     if kind == "multi":
         rid = plot.get("y")
         q = ctx.readout(rid)
@@ -463,7 +537,7 @@ def plan(ctx: _Ctx, plot: dict, plots: list) -> dict:
         steps = resolve(m.get("steps"), q, parts(D, mx)[-1], parts(D, mx) + parts(D, my))   # the map's steps
         hidden = [d for d in q["dims"] if d not in parts(D, mx) + parts(D, my)]
         return {"type": "cut", "rid": rid, "q": q, "x": x, "mx": mx, "my": my, "steps": steps, "plane": (mx, my),
-                "hidden": hidden}
+                "hidden": hidden, "parts": map_parts(ctx, m)}
     rid = plot.get("y")
     q = ctx.readout(rid)
     # independent: along a dimension (x itself, or for a readout x the map's X / the innermost dimension)
@@ -488,13 +562,15 @@ def plot_series(run, plots: list, selected: int | None = None, *, measure: bool 
                 key=None) -> tuple[dict, list[np.ndarray]]:
     """The arrays of every plot of a 2D page, deduplicated, and a header saying which is which.
 
+    - ``heat`` and ``cut``: ``parts``, one per plane (see :func:`map_parts`): ``{"z", "raw", "x", "y", "name"}``. One, except
+      with an axis shown there and back; ``z`` and ``raw`` are the first's. ``difference``: forward − backward.
     - ``heat``: ``z`` (the processed plane, rows along y, ``ny`` × ``nx``), ``raw`` (raw plane), ``xs``/``ys``
       (coordinates), labels and units, the steps chip, ``stats`` (process.map_stats of the plane) and, when
       selected, ``map_measure`` (process.measure_map).
     - ``cut``: the processed and raw plane of its readout over the map's axes, at its own sliders (the page takes
       the row or column at the map cursor), ``dir`` (``x``: rows, ``y``: columns), ``xs`` (coordinates along the
       cut), a fixed ``y_range`` over the plane (and ``y_range_raw`` with raw), and, when selected, ``cut_measure``:
-      the measurements of every row (or column), in the 1D form.
+      the measurements of every row (or column), in the 1D form (of the first part; the others' are in ``parts``).
     - ``multi``: the processed and raw plane over (per, x), rows along ``per`` (``ys`` its values), ``x`` and
       ``xs`` (coordinates along x), a fixed ``y_range`` over every line, and, when selected, ``row_measure``: the
       measurements of every line (the page shows the one under the pointer).
@@ -513,8 +589,8 @@ def plot_series(run, plots: list, selected: int | None = None, *, measure: bool 
             arrays.append(np.asarray(make(), dtype=np.float64).reshape(-1))
         return keys[key]
 
-    def coords(d):
-        return put(f"dim|{d}", lambda: ctx.coords(d))
+    def coords(d, way=None):
+        return put(f"dim|{d}{'|half' if way else ''}", lambda: ctx.coords(d, way))
 
     out = []
     for i, plot in enumerate(plots or []):
@@ -529,24 +605,37 @@ def plot_series(run, plots: list, selected: int | None = None, *, measure: bool 
         sel = selected == i and measure
         if p["type"] in ("heat", "cut", "multi"):
             ax, ay = {"heat": (p.get("x"), p.get("y")), "cut": (p.get("mx"), p.get("my")), "multi": (p.get("x"), p.get("per"))}[p["type"]]
-            key = f"{rid}|{ay},{ax}|{json.dumps(hid, sort_keys=True)}"
-            zi = put(f"{key}|{json.dumps(steps)}|{p['plane']}", lambda: processed(ctx, rid, [ay, ax], hid, steps, p["plane"]))
-            ri = put(f"{key}|raw", lambda: processed(ctx, rid, [ay, ax], hid, [], p["plane"]))
-            z, zr = arrays[zi].reshape(ctx.D[ay]["n"], ctx.D[ax]["n"]), arrays[ri].reshape(ctx.D[ay]["n"], ctx.D[ax]["n"])
-            label, unit = _label(ctx, q, steps, parts(ctx.D, ax)[-1])
+            shown = p.get("parts") or [{"x": None, "y": None, "ways": {}, "name": ""}]
+            wx, wy, ways = shown[0]["x"], shown[0]["y"], shown[0]["ways"]
+            cx, cy = ctx.coords(ax, wx), ctx.coords(ay, wy)              # the same for every part
+            sent, zs, zrs = [], [], []
+            for part in shown:
+                key = f"{rid}|{ay},{ax}|{json.dumps(hid, sort_keys=True)}|{json.dumps(part['ways'], sort_keys=True)}"
+                zi = put(f"{key}|{json.dumps(steps)}|{p['plane']}",
+                         lambda: processed(ctx, rid, [ay, ax], hid, steps, p["plane"], part["ways"]))
+                ri = put(f"{key}|raw", lambda: processed(ctx, rid, [ay, ax], hid, [], p["plane"], part["ways"]))
+                sent.append({"z": zi, "raw": ri, "x": part["x"], "y": part["y"], "name": part["name"]})
+                zs.append(arrays[zi].reshape(cy.size, cx.size))
+                zrs.append(arrays[ri].reshape(cy.size, cx.size))
+            label, unit = _label(ctx, q, steps, parts(ctx.D, ax)[-1], ways)
             changed = any(s["op"] in ("derivative", "normalize") for s in steps)
             name = lambda d: ctx.D[d]["name"]
-            entry = {"ok": True, "type": p["type"], "z": zi, "raw": ri, "nx": ctx.D[ax]["n"], "ny": ctx.D[ay]["n"],
-                     "xs": coords(ax), "ys": coords(ay), "ax": ax, "ay": ay,
+            entry = {"ok": True, "type": p["type"], "z": sent[0]["z"], "raw": sent[0]["raw"], "nx": cx.size, "ny": cy.size,
+                     "xs": coords(ax, wx), "ys": coords(ay, wy), "ax": ax, "ay": ay,
                      "z_label": label, "z_unit": unit, "chip": _chip(steps), "has_steps": bool(steps),
                      "unit_changed": changed, "deriv": any(s["op"] == "derivative" for s in steps),
                      "at_text": _at_text(ctx, hid, p["hidden"]), "hidden": p["hidden"]}
+            if p["type"] != "multi":
+                entry.update(parts=sent, difference="difference" in ways.values())
             if p["type"] == "heat":
-                entry.update(stats=_clean(process.map_stats(z)), raw_stats=_clean(process.map_stats(zr)),
+                centred = entry["difference"]
+                entry.update(stats=_clean(process.map_stats(np.stack(zs), centred)),
+                             raw_stats=_clean(process.map_stats(np.stack(zrs), centred)),
                              x_label=name(ax), x_unit=ctx.D[ax]["unit"], y_label=name(ay), y_unit=ctx.D[ay]["unit"])
                 if sel:
-                    entry["map_measure"] = _clean(process.measure_map(z, ctx.coords(ax), ctx.coords(ay)))
+                    entry["map_measure"] = _clean(_map_measure(zs, cx, cy, shown))
             elif p["type"] == "multi":
+                z, zr = zs[0], zrs[0]
                 entry.update(x=coords(ax), x_label=name(ax), x_unit=ctx.D[ax]["unit"], per=ay, per_label=name(ay),
                              per_unit=ctx.D[ay]["unit"], y_label=label, y_unit=unit, sweep_x=True,
                              y_range=_range(z), y_range_raw=_range(z, zr) if not changed else _range(z))
@@ -554,12 +643,14 @@ def plot_series(run, plots: list, selected: int | None = None, *, measure: bool 
                     entry["row_measure"] = _cut_measures(z, zr, ctx.coords(ax), entry["deriv"], plot.get("find"))
             else:
                 along_x = p["x"] == ax
-                entry.update(dir="x" if along_x else "y", x=coords(p["x"]), x_label=name(p["x"]), x_unit=ctx.D[p["x"]]["unit"],
+                entry.update(dir="x" if along_x else "y", x=entry["xs" if along_x else "ys"], x_label=name(p["x"]), x_unit=ctx.D[p["x"]]["unit"],
                              y_label=label, y_unit=unit, sweep_x=True, other=ay if along_x else ax,
-                             y_range=_range(z), y_range_raw=_range(z, zr) if not changed else _range(z))
+                             y_range=_range(*zs), y_range_raw=_range(*zs, *zrs) if not changed else _range(*zs))
                 if sel and len(parts(ctx.D, p["x"])) == 1:              # along a stacked axis: not measured
-                    entry["cut_measure"] = _cut_measures(z if along_x else z.T, zr if along_x else zr.T,
-                                                         ctx.coords(p["x"]), entry["deriv"], plot.get("find"))
+                    for part, z, zr in zip(sent, zs, zrs):
+                        part["cut_measure"] = _cut_measures(z if along_x else z.T, zr if along_x else zr.T,
+                                                            cx if along_x else cy, entry["deriv"], plot.get("find"))
+                    entry["cut_measure"] = sent[0].pop("cut_measure")
             out.append(entry)
             continue
         # independent line
@@ -614,6 +705,19 @@ def _measure_entry(y, raw_y, x, deriv: bool, find: str, sweep: bool = True) -> d
         return {"measure_raw": _clean(m_raw), "slope": _clean({**process.measure_slope(y, x, near=m_raw["at"]),
                                                                 "near_dip": m_raw["dip"]})}
     return {"measure_raw": _clean(m_raw), "measure": _clean(process.measure(y, x, sweep=sweep, find=find))}
+
+
+def _map_measure(planes: list[np.ndarray], x, y, shown: list[dict]) -> dict:
+    """:func:`process.measure_map` over the planes of a map, with the name of the one each value is in."""
+    found = [{**process.measure_map(z, x, y), "name": part["name"]} for z, part in zip(planes, shown)]
+    out = dict(found[0], max_way=found[0]["name"], min_way=found[0]["name"])
+    for m in found[1:]:
+        if m["max"] is not None and (out["max"] is None or m["max"] > out["max"]):
+            out.update(max=m["max"], max_x=m["max_x"], max_y=m["max_y"], max_way=m["name"])
+        if m["min"] is not None and (out["min"] is None or m["min"] < out["min"]):
+            out.update(min=m["min"], min_x=m["min_x"], min_y=m["min_y"], min_way=m["name"])
+    del out["name"]
+    return out
 
 
 def _cut_measures(rows: np.ndarray, raw_rows: np.ndarray, x: np.ndarray, deriv: bool, find) -> list[dict]:
@@ -686,33 +790,53 @@ def python_text(run_dir: str, run, plots: list, cursor: dict | None = None) -> s
     def dim_var(d: str) -> str:
         return var(d, lambda v: _coord_line(ctx, d, v))
 
-    def block(k: int, rid: str, keep: list[str], at: dict, steps: list[dict], plane, out: str) -> list[str]:
+    def half_var(d: str, way) -> str:
+        """The coordinates of a map's axis: of one that comes back, those of the way there."""
+        if way is None:
+            return dim_var(d)
+        whole, half = dim_var(d), ctx.D[d]["half"]
+        return var(f"{d}_there", lambda v: f"{v} = {whole}[:{half}]".ljust(52) + "  # the way there; turned around, the way back has the same")
+
+    def block(k: int, rid: str, keep: list[str], at: dict, steps: list[dict], plane, out: str, ways=None) -> list[str]:
         """Lines making ``out`` (axes ``keep``) from the readout, as :func:`processed` does: a stacked axis is made
         as its two dimensions, then joined with a reshape."""
-        real = _real(ctx, keep)
-        lines = _block(rid, real, at, steps, tuple(_real(ctx, plane)), out)
+        real, ways = _real(ctx, keep), ways or {}
+        lines = _block(rid, real, at, steps, tuple(_real(ctx, plane)), out, ways)
         if real != list(keep):
-            shape = ", ".join(str(ctx.D[d]["n"]) for d in keep)
+            shape = ", ".join(str(ctx.coords(d, ways.get(d)).size) for d in keep)
             joined = ", ".join(ctx.D[d]["name"] for d in keep if "parts" in ctx.D[d])
             lines.append(f"{out} = {out}.reshape({shape})".ljust(52) + f"  # {joined} joined")
         return lines
 
-    def _block(rid: str, keep: list[str], at: dict, steps: list[dict], plane, out: str) -> list[str]:
+    def _taken(src: str, q: dict, order: list[str], at: dict, ways: dict) -> str:
+        """The readout indexed as :func:`_processed` does, one direction of each dimension in ``ways``."""
+        turned = [d for d, way in ways.items() if way == "difference"]
+        if turned:
+            a, b = (_taken(src, q, order, at, {**ways, turned[-1]: way}) for way in ("forward", "backward"))
+            return f"{a} - ({b})" if len(turned) > 1 else f"{a} - {b}"
+
+        def index(d):
+            if d not in ways:
+                return ":" if d in order else str(ctx.index(at, d))
+            n, half = ctx.D[d]["n"], ctx.D[d]["half"]
+            return f":{half}" if ways[d] == "forward" else f":{n - 1 - half}:-1"
+        return f"{src}[{', '.join(index(d) for d in q['dims'])}]"
+
+    def _block(rid: str, keep: list[str], at: dict, steps: list[dict], plane, out: str, ways: dict) -> list[str]:
         q = ctx.readout(rid)
         src = readout_var(rid)
         order = block_plan(q, keep, steps, plane)
         for s in steps:
             if s["op"] in ("background", "derivative"):
-                dim_var(s["along"])
+                half_var(s["along"], ways.get(s["along"]))
         lines = []
-        idx = ", ".join(":" if d in order else str(ctx.index(at, d)) for d in q["dims"])
         fixed = [d for d in q["dims"] if d not in order]
         note = f"{' × '.join(order)}" + (f" at {_at_text(ctx, at, fixed)}" if fixed else "")
-        lines.append(f"{out} = {src}[{idx}]".ljust(52) + f"  # {note}")
+        lines.append(f"{out} = {_taken(src, q, order, at, ways)}".ljust(52) + f"  # {note}")
         pl = [order.index(d) for d in plane if d in order]
         for s in steps:
             axis = order.index(s["along"]) if s["op"] in LINE_OPS else None
-            call = _step_call(s, out, axis, names.get(s.get("along")), pl)
+            call = _step_call(s, out, axis, names.get(f"{s.get('along')}_there" if s.get("along") in ways else s.get("along")), pl)
             lines.append(f"{out} = {call}".ljust(52) + (f"  # along {s['along']}" if axis is not None else ""))
         picks = [d for d in order if d not in keep]
         if picks:
@@ -722,6 +846,10 @@ def python_text(run_dir: str, run, plots: list, cursor: dict | None = None) -> s
         if left != keep:
             lines.append(f"{out} = {out}.T".ljust(52) + f"  # rows {keep[0]}")
         return lines
+
+    def out_of(name: str, part: dict, shown: list[dict]) -> str:
+        """``z1``, or with both directions shown ``z1_forward``, ``z1_backward`` (both axes: x's, then y's)."""
+        return name + "".join(f"_{part[a]}" for a in "xy" if len({q[a] for q in shown}) > 1)
 
     for k, plot in enumerate(plots or [], start=1):
         try:
@@ -733,25 +861,34 @@ def python_text(run_dir: str, run, plots: list, cursor: dict | None = None) -> s
         q = p["q"]
         nm = lambda d: ctx.D[d]["name"]
         if p["type"] == "heat":
-            label, unit = _label(ctx, q, p["steps"], parts(ctx.D, p["x"])[-1])
-            dim_var(p["x"]), dim_var(p["y"])
-            lines = block(k, p["rid"], [p["y"], p["x"]], hid, p["steps"], p["plane"], f"z{k}")
-            body += ["", f"# Plot {k}: {label}{_u(unit)} over {nm(p['x'])} × {nm(p['y'])}; rows {nm(p['y'])}, columns {nm(p['x'])}"] + lines
+            shown = p["parts"]
+            label, unit = _label(ctx, q, p["steps"], parts(ctx.D, p["x"])[-1], shown[0]["ways"])
+            half_var(p["x"], shown[0]["x"]), half_var(p["y"], shown[0]["y"])
+            only = f", {shown[0]['name']}" if len(shown) == 1 and shown[0]["name"] else ""
+            body += ["", f"# Plot {k}: {label}{_u(unit)} over {nm(p['x'])} × {nm(p['y'])}{only}; rows {nm(p['y'])}, columns {nm(p['x'])}"]
+            for part in shown:
+                body += block(k, p["rid"], [p["y"], p["x"]], hid, p["steps"], p["plane"], out_of(f"z{k}", part, shown), part["ways"])
         elif p["type"] == "multi":
             label, unit = _label(ctx, q, p["steps"], p["x"])
             lines = block(k, p["rid"], [p["per"], p["x"]], hid, p["steps"], p["plane"], f"z{k}")
             body += ["", f"# Plot {k}: {label}{_u(unit)} against {p['x']}, one line per {p['per']}: z{k}[i] at {p['per']}{k}[i]"] + lines
             body += [f"x{k} = {dim_var(p['x'])}", f"{p['per']}{k} = {dim_var(p['per'])}"]
         elif p["type"] == "cut":
-            label, unit = _label(ctx, q, p["steps"], parts(ctx.D, p["mx"])[-1])
-            dim_var(p["x"])
-            lines = block(k, p["rid"], [p["my"], p["mx"]], hid, p["steps"], p["plane"], f"z{k}")
-            other = p["my"] if p["x"] == p["mx"] else p["mx"]
+            shown = p["parts"]
+            label, unit = _label(ctx, q, p["steps"], parts(ctx.D, p["mx"])[-1], shown[0]["ways"])
+            along_x = p["x"] == p["mx"]
+            other = p["my"] if along_x else p["mx"]
             j = ctx.index(cursor, other)
+            if j >= ctx.D[other].get("half", ctx.D[other]["n"]):         # on the way back: the same value on the way there
+                j = ctx.D[other]["n"] - 1 - j
+            only = f", {shown[0]['name']}" if len(shown) == 1 and shown[0]["name"] else ""
             where = f"{nm(other)} = {_num(ctx.coords(other)[j])}{_u(ctx.D[other]['unit'])}"
-            pick = f"z{k}[{j}, :]" if p["x"] == p["mx"] else f"z{k}[:, {j}]"
-            body += ["", f"# Plot {k}: {label}{_u(unit)} against {p['x']}, the cut at the map cursor ({where})"] + lines
-            body += [f"x{k} = {names[p['x']]}", f"y{k} = {pick}"]
+            body += ["", f"# Plot {k}: {label}{_u(unit)} against {p['x']}{only}, the cut at the map cursor ({where})",
+                     f"x{k} = {half_var(p['x'], shown[0]['x' if along_x else 'y'])}"]
+            for part in shown:
+                z = out_of(f"z{k}", part, shown)
+                body += block(k, p["rid"], [p["my"], p["mx"]], hid, p["steps"], p["plane"], z, part["ways"])
+                body.append(f"{out_of(f'y{k}', part, shown)} = {z}[{j}, :]" if along_x else f"{out_of(f'y{k}', part, shown)} = {z}[:, {j}]")
         elif p["stacked"]:                                         # steps before the join, along its inner part
             line = p["line"]
             label, unit = _label(ctx, q, p["steps"], parts(ctx.D, line)[-1])
@@ -789,10 +926,14 @@ def spec_for(run, plot: dict, plots: list) -> dict:
     hid = {d: ctx.index(plot.get("at") or {}, d) for d in p["hidden"]}
     q = p["q"]
     base = {"q": p["rid"], "readout": q["readout"], "component": q["component"], "at": hid, "plane": list(p["plane"])}
-    if p["type"] == "heat":
-        return {"kind": "map", **base, "x": p["x"], "y": p["y"], "steps": p["steps"]}
-    if p["type"] == "cut":
-        return {"kind": "map", **base, "x": p["mx"], "y": p["my"], "steps": p["steps"]}
+    if p["type"] in ("heat", "cut"):
+        x, y = (p["x"], p["y"]) if p["type"] == "heat" else (p["mx"], p["my"])
+        spec = {"kind": "map", **base, "x": x, "y": y, "steps": p["steps"]}
+        if p["parts"][0]["ways"]:                                      # the direction chosen; {}: both, next to each other
+            m = plot if p["type"] == "heat" else map_for(ctx, plots, plot)
+            chosen = m.get("directions") if isinstance(m.get("directions"), dict) else {}
+            spec["directions"] = {a: w for a, w in chosen.items() if a in ("x", "y") and w in WAYS and "half" in ctx.D[spec[a]]}
+        return spec
     if p["type"] == "multi":                                          # its lines as a map, rows along per
         return {"kind": "map", **base, "x": p["x"], "y": p["per"], "steps": p["steps"]}
     if p["stacked"]:                                                  # steps along the inner part, before the join
@@ -814,8 +955,15 @@ def spec_thumb(run, spec: dict, points: int) -> tuple[dict, str] | None:
                         allowed if allowed and len(allowed) > 1 else None)
         at = spec.get("at") or {}
         plane = tuple(spec.get("plane") or plane_of(spec["q"], q, []))
-        against = None
-        if spec.get("kind") == "map":
+        against, ways = None, {}
+        if spec.get("kind") == "map" and "directions" in spec:       # as the page draws it: the way back mirrored
+            shown = map_parts(ctx, spec)
+            ways = shown[0]["ways"]
+            zs = {(p["y"], p["x"]): processed(ctx, spec["q"], [spec["y"], spec["x"]], at, steps, plane, p["ways"])
+                  [::-1 if p["y"] == "backward" and len({q["y"] for q in shown}) > 1 else 1,
+                   ::-1 if p["x"] == "backward" and len({q["x"] for q in shown}) > 1 else 1] for p in shown}
+            z = np.block([[zs[y, x] for x in dict.fromkeys(p["x"] for p in shown)] for y in dict.fromkeys(p["y"] for p in shown)])
+        elif spec.get("kind") == "map":
             z = processed(ctx, spec["q"], [spec["y"], spec["x"]], at, steps, plane)
         elif "against" in spec:                                      # a line's steps run against its x
             steps = line_steps(spec.get("steps"))
@@ -833,16 +981,19 @@ def spec_thumb(run, spec: dict, points: int) -> tuple[dict, str] | None:
     else:
         chip = _chip(steps)
         unit = _label(ctx, q, steps, parts(ctx.D, spec.get("x"))[-1])[1]
+    if ways and spec["directions"]:
+        chip = [shown[0]["name"]] + chip
     label = spec["q"] + (f" · {', '.join(chip)}" if chip else "") + " (saved preview)"
     finite = z[np.isfinite(z)]
     if spec.get("kind") == "map":
+        full = z.shape
         z = z[::max(1, -(-z.shape[0] // MAP_ROWS)), ::max(1, -(-z.shape[1] // MAP_COLS))]
-        v, cmap, lo, hi = process.auto_cells(z)
-        axis = lambda d: {"label": ctx.D[d]["name"], "unit": ctx.D[d]["unit"], "min": float(ctx.coords(d).min()),
-                          "max": float(ctx.coords(d).max()), "n": ctx.D[d]["n"]}
+        v, cmap, lo, hi = process.auto_cells(z, "difference" in ways.values())
+        axis = lambda d, n: {"label": ctx.D[d]["name"], "unit": ctx.D[d]["unit"], "min": float(ctx.coords(d).min()),
+                             "max": float(ctx.coords(d).max()), "n": n}
         return {"type": "map", "cmap": cmap, "v": v.tolist(), "lo": lo, "hi": hi,
                 "min": float(finite.min()) if finite.size else None, "max": float(finite.max()) if finite.size else None,
-                "unit": unit, "x": axis(spec["x"]), "y": axis(spec["y"]), "slice": None, "slices": []}, label
+                "unit": unit, "x": axis(spec["x"], full[1]), "y": axis(spec["y"], full[0]), "slice": None, "slices": []}, label
     z = z[::max(1, -(-z.size // points))]
     if finite.size:
         lo, hi = (float(t) for t in np.percentile(finite, [1, 99]))

@@ -11,7 +11,7 @@ const CHAR_PX = 7.3;                 // Geist Mono 12 px, per character
 const INSET = 6;                     // positions run 6 px inside each end of the lane
 const MINOR_PX = 8;
 
-export const laneText = (dim, i) => `${fmtNum(dim.values[i])}${dim.unit ? ` ${dim.unit}` : ''}`;
+export const laneText = (dim, i) => `${fmtNum(dim.values[i])}${dim.unit ? ` ${dim.unit}` : ''}${dim.half && i >= dim.half ? ' backward' : ''}`;
 
 function majors(n) {
   const step = n <= 21 ? 1 : Math.ceil((n - 1) / 8), out = [];
@@ -26,10 +26,12 @@ export function laneHtml(fid, dim, i) {
   let longest = dim.name.length;
   for (let k = 0; k < n; k++) longest = Math.max(longest, laneText(dim, k).length);
   const side = Math.ceil(longest * CHAR_PX + 2);
+  // " backward" makes the value long: the name then has a column of its own width, which leaves the track its room
+  const own = dim.half ? ` style="width:${Math.ceil(dim.name.length * CHAR_PX + 2)}px"` : '';
   const text = laneText(dim, i);
   return `<div class="lane" role="slider" tabindex="0" data-fid="${esc(fid)}" data-dim="${esc(dim.id)}" aria-label="${esc(dim.name)}"` +
     ` aria-valuemin="0" aria-valuemax="${n - 1}" aria-valuenow="${i}" aria-valuetext="${esc(text)}" style="--side:${side}px;--t:${t}">` +
-    `<span class="lane-name">${esc(dim.name)}</span><span class="lane-track" data-n="${n}"><span class="lane-ticks" aria-hidden="true"></span>` +
+    `<span class="lane-name"${own}>${esc(dim.name)}</span><span class="lane-track" data-n="${n}"><span class="lane-ticks" aria-hidden="true"></span>` +
     `<span class="lane-head" title="Drag to change ${esc(dim.name)}"><i></i></span></span><span class="lane-value">${esc(text)}</span></div>`;
 }
 

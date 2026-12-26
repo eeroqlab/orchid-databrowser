@@ -79,7 +79,9 @@ def test_copy_python_gives_the_page_map(tmp_path, layout, opener):
     assert opener in text
     scope: dict = {}
     exec(compile(text, "<copied>", "exec"), scope)
-    np.testing.assert_array_equal(scope["z1"], IN_ORDER)
+    half = len(THERE_AND_BACK) // 2
+    np.testing.assert_array_equal(scope["z1_forward"], IN_ORDER[:, :half])
+    np.testing.assert_array_equal(scope["z1_backward"], IN_ORDER[:, ::-1][:, :half])
 
 
 # ── thumbnails cached before the reader knew layout 3 ─────────────────

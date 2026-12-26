@@ -8,7 +8,7 @@ import { closeMenu, menuOpen } from '../menu.js';
 import { Center, layoutById } from './center.js';
 import { renderLeft, wireLeft } from './left.js';
 import { CMAPS, MAX_PINS, apart, atIndex, catalogue, change, change2d, defaults, dimOf, dimText, dimsOf, fmtNum, hiddenOf, makeHeat, makeMulti, makePlot, mapFor, mapOf,
-  cleanSteps, keepScales, nearestIndex, newId, newPlot, newPlot2d, newStep, partsOf, pinColor, qName, savedColour, settleCuts, stackAt, stackText, stepsFor, xKey } from './model.js';
+  cleanSteps, foldAt, halfOf, keepDirections, keepScales, nearestIndex, onWayBack, slideText, newId, newPlot, newPlot2d, newStep, partsOf, pinColor, qName, savedColour, settleCuts, stackAt, stackText, stepsFor, xKey } from './model.js';
 import { evStateIn, initEvents, isTimePlot, nearestK } from './events.js';
 import { Right, panelOf, sectionsFor } from './right.js';
 
@@ -48,7 +48,7 @@ const isOk = () => app.run.one_d || app.run.two_d;
 // A 2D plot as saved (hash and workspace.json): what the brief's model has, without the page's id. A cut names its
 // map by the map's index in `plots`.
 function plot2dOut(p, plots = app.s.plots) {
-  if (p.type === 'heat') return { type: 'heat', z: p.z, x: p.x, y: p.y, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, range: p.range, crange: p.crange, pins: p.pins || [], steps: p.steps || [], scales: p.scales };
+  if (p.type === 'heat') return { type: 'heat', z: p.z, x: p.x, y: p.y, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, range: p.range, crange: p.crange, pins: p.pins || [], steps: p.steps || [], scales: p.scales, directions: p.directions };
   if (p.type === 'multi') return { type: 'multi', y: p.y, x: p.x, per: p.per, at: p.at || {}, cmap: p.cmap, rev: !!p.rev, waterfall: !!p.waterfall, spacing: p.spacing ?? null, steps: p.steps || [], find: p.find || 'auto', scales: p.scales };
   const mi = p.cut ? plots.findIndex(q => q.id === p.map) : -1;
   return { type: 'line', y: p.y, x: p.x, cut: !!p.cut, map: mi >= 0 ? mi : undefined, at: p.at || {}, index: !!p.index, draw: p.draw, color: p.color, steps: p.cut ? [] : p.steps || [], find: p.find || 'auto', scales: p.scales };
@@ -78,6 +78,7 @@ function plot2dIn(p, missing) {
     }
     h.at = fixAt(at, hiddenOf(cat, h, []));
     h.scales = keepScales(cat, p, h);
+    h.directions = keepDirections(cat, p, h);
     return h;
   }
   if (p.type === 'multi') {
@@ -419,7 +420,7 @@ async function send(poll) {
 function initMapCursor() {
   const m = mapOf(app.cat, app.s.plots);
   if (!m) return;
-  for (const d of [m.x, m.y]) if (!Number.isInteger(app.mc.pos[d])) app.mc.pos[d] = Math.floor(dimOf(app.cat, d).n / 2);
+  for (const d of [m.x, m.y]) if (!Number.isInteger(app.mc.pos[d])) app.mc.pos[d] = Math.floor((halfOf(app.cat, d) || dimOf(app.cat, d).n) / 2);
 }
 
 // The cursor starts at the selected plot's peak (or dip).
@@ -714,7 +715,7 @@ app.unpinNearest = (i, pos) => {
   const X = dimOf(app.cat, p.x), Y = dimOf(app.cat, p.y);
   let best = -1, bd = Infinity;
   p.pins.forEach((q, k) => {
-    const d = Math.abs(nearestIndex(X.values, q[p.x]) - pos[p.x]) / X.n + Math.abs(nearestIndex(Y.values, q[p.y]) - pos[p.y]) / Y.n;
+    const d = Math.abs(nearestIndex(X.values, q[p.x]) - foldAt(app.cat, p.x, pos[p.x])) / X.n + Math.abs(nearestIndex(Y.values, q[p.y]) - foldAt(app.cat, p.y, pos[p.y])) / Y.n;
     if (d < bd) { bd = d; best = k; }
   });
   app.checkpoint();
@@ -941,21 +942,25 @@ function csv2d() {
     const e = data?.byId.get(p.id), c = center.cards.get(p.id);
     if (!e?.ok) return;
     if (e.type === 'heat' || e.type === 'multi') {                    // a multi-line plot: one column per line
-      const XS = data.arrays[e.xs], YS = data.arrays[e.ys], Z = data.arrays[e.z];
+      const XS = data.arrays[e.xs], YS = data.arrays[e.ys];
       const [zl, zu, yl, yd] = e.type === 'multi' ? [e.y_label, e.y_unit, e.per_label, e.per] : [e.z_label, e.z_unit, e.y_label, e.ay];
       const across = (v, k) => (cat.byId.get(yd)?.stack ? dimText(cat, yd, k) : dimVal(yl, v));
-      const lines = [[q(`Plot ${i + 1} ${zl}${zu ? ` (${zu})` : ''}: ${e.x_label} down, ${yl} across`), ...Array.from(YS, (v, k) => q(across(v, k)))].join(',')];
-      for (let a = 0; a < e.nx; a++) {
-        const row = [num(XS[a])];
-        for (let b = 0; b < e.ny; b++) row.push(num(Z[b * e.nx + a]));
-        lines.push(row.join(','));
+      for (const part of e.parts || [{ z: e.z, name: '' }]) {            // a map there and back: a table per direction
+        const Z = data.arrays[part.z];
+        const lines = [[q(`Plot ${i + 1} ${zl}${zu ? ` (${zu})` : ''}${part.name ? `, ${part.name}` : ''}: ${e.x_label} down, ${yl} across`), ...Array.from(YS, (v, k) => q(across(v, k)))].join(',')];
+        for (let a = 0; a < e.nx; a++) {
+          const row = [num(XS[a])];
+          for (let b = 0; b < e.ny; b++) row.push(num(Z[b * e.nx + a]));
+          lines.push(row.join(','));
+        }
+        blocks.push(lines.join('\n'));
       }
-      blocks.push(lines.join('\n'));
       return;
     }
-    const X = data.arrays[e.x], cols = [{ head: `Plot ${i + 1} ${e.x_label}${e.x_unit ? ` (${e.x_unit})` : ''}`, a: X },
-      { head: `Plot ${i + 1} ${e.y_label}${e.y_unit ? ` (${e.y_unit})` : ''}`, a: c?.Y || data.arrays[e.y] }];
-    if (e.type === 'cut') for (const pin of center.cutPins(e)) cols.push({ head: `pinned ${dimText(cat, e.other, pin.j)}`, a: center.cutLine(e, data.arrays[e.z], pin.j) });
+    const X = data.arrays[e.x], cols = [{ head: `Plot ${i + 1} ${e.x_label}${e.x_unit ? ` (${e.x_unit})` : ''}`, a: X }];
+    const way = t => (t ? `, ${t}` : '');
+    for (const l of c?.live || [{ y: data.arrays[e.y], name: '' }]) cols.push({ head: `Plot ${i + 1} ${e.y_label}${e.y_unit ? ` (${e.y_unit})` : ''}${way(l.name)}`, a: l.y });
+    if (e.type === 'cut') for (const pin of center.cutPins(e, p)) for (const part of e.parts) cols.push({ head: `pinned ${dimText(cat, e.other, pin.j)}${way(part.name)}`, a: center.cutLine(e, data.arrays[part.z], pin.j) });
     const lines = [cols.map(c2 => q(c2.head)).join(',')];
     for (let r = 0; r < X.length; r++) lines.push(cols.map(c2 => num(c2.a?.[r])).join(','));
     blocks.push(lines.join('\n'));
@@ -1073,16 +1078,23 @@ app.measureEntry = () => {
   }
   if (!e?.ok || e.type !== 'cut') return e;
   if (!app.mc.on || !e.cut_measure) return { ...e, off: true };
-  const m = e.cut_measure[app.mc.pos[e.other]];
+  const m = (app.partAt(e).cut_measure || e.cut_measure)[foldAt(app.cat, e.other, app.mc.pos[e.other])];
   return m ? { ...e, ...m } : { ...e, off: true };
+};
+
+// The part of a map (or cut) shown there and back that the map cursor is on: it knows which half it was last in.
+app.partAt = e => {
+  const on = (d, way) => !way || way === 'difference' || (way === 'backward') === onWayBack(app.cat, d, app.mc.pos[d]);
+  return e.parts.find(q => on(e.ax, q.x) && on(e.ay, q.y)) || e.parts[0];
 };
 
 // Where a 2D plot is measured: "Over this map at B = 0.5 T. …", "On the cut at Vsd 1 mV, B 0.5 T.".
 app.whereText = () => {
   const p = app.s.plots[app.s.sel], cat = app.cat;
   const hidden = hiddenOf(cat, p, app.s.plots);
-  if (p.type === 'heat') return `Over this map${hidden.length ? ` at ${hidden.map(d => dimText(cat, d, atIndex(cat, p, d), ' = ')).join(', ')}` : ''}. Select a cut plot for peak and width.`;
-  const h = app.lineHover?.id === p.id ? app.lineHover : null, at = hidden.map(d => dimText(cat, d, atIndex(cat, p, d)));
+  const own = app.data?.byId.get(p.id);
+  if (p.type === 'heat') return `Over this map${own?.parts?.length === 1 && own.parts[0].name ? `, ${own.parts[0].name}` : ''}${hidden.length ? ` at ${hidden.map(d => slideText(cat, d, atIndex(cat, p, d), ' = ')).join(', ')}` : ''}. Select a cut plot for peak and width.`;
+  const h = app.lineHover?.id === p.id ? app.lineHover : null, at = hidden.map(d => slideText(cat, d, atIndex(cat, p, d)));
   if (p.type === 'multi') {
     if (!h || !Number.isInteger(h.row)) return 'Hover a line to measure it.';
     return `On the line at ${[dimText(cat, p.per, h.row), ...at].join(', ')}.`;
@@ -1097,10 +1109,10 @@ app.whereText = () => {
   if (p.cut) {
     const e = app.data.byId.get(p.id);
     if (!app.mc.on) return 'Move the cursor over the map to measure its cut.';
-    const parts = [dimText(cat, e.other, app.mc.pos[e.other]), ...hidden.map(d => dimText(cat, d, atIndex(cat, p, d)))];
+    const parts = [dimText(cat, e.other, app.mc.pos[e.other]), ...hidden.map(d => slideText(cat, d, atIndex(cat, p, d))), app.partAt(e).name].filter(Boolean);
     return `On the cut at ${parts.join(', ')}.`;
   }
-  return hidden.length ? `On this plot at ${hidden.map(d => dimText(cat, d, atIndex(cat, p, d))).join(', ')}.` : '';
+  return hidden.length ? `On this plot at ${hidden.map(d => slideText(cat, d, atIndex(cat, p, d))).join(', ')}.` : '';
 };
 
 const dimVal = (d, v) => { const q = dimOf(app.cat, d); return `${d} ${fmtNum(v)}${q?.unit ? ` ${q.unit}` : ''}`; };
@@ -1110,13 +1122,14 @@ app.mapRows = () => {
   const show = v => (Number.isFinite(v) ? `${fmtNum(v)}${e.z_unit ? ` ${e.z_unit}` : ''}` : '—');
   // a stacked axis's coordinate is its index: named by both its values
   const one = (d, v) => (app.cat.byId.get(d)?.stack ? stackText(app.cat, d, Math.round(v)) : dimVal(d, v));
-  const where = (x, y) => (Number.isFinite(x) ? `${one(p.x, x)}, ${one(p.y, y)}` : '—');
-  const c = center.cards.get(p.id), i = app.mc.pos[p.x], j = app.mc.pos[p.y];
-  const here = app.mc.on && c?.Z && Number.isInteger(i) && Number.isInteger(j) ? c.Z[j * e.nx + i] : NaN;
+  const where = (x, y, way) => (Number.isFinite(x) ? `${one(p.x, x)}, ${one(p.y, y)}${way && e.parts.length > 1 ? `, ${way}` : ''}` : '—');
+  const i = foldAt(app.cat, p.x, app.mc.pos[p.x]), j = foldAt(app.cat, p.y, app.mc.pos[p.y]);
+  const on = app.mc.on && Number.isInteger(i) && Number.isInteger(j);
+  const here = q => show(on ? app.data.arrays[q.z][j * e.nx + i] : NaN);
   return [
-    { name: 'Max', value: show(m.max) }, { name: 'Max at', value: where(m.max_x, m.max_y) },
-    { name: 'Min', value: show(m.min) }, { name: 'Min at', value: where(m.min_x, m.min_y) },
-    { name: 'At the cursor', value: show(here) },
+    { name: 'Max', value: show(m.max) }, { name: 'Max at', value: where(m.max_x, m.max_y, m.max_way) },
+    { name: 'Min', value: show(m.min) }, { name: 'Min at', value: where(m.min_x, m.min_y, m.min_way) },
+    { name: 'At the cursor', value: e.parts.length > 1 && on ? e.parts.map(q => `${q.name} ${here(q)}`).join(' · ') : here(e.parts[0]) },
   ];
 };
 

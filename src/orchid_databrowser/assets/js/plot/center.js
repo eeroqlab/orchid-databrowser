@@ -6,9 +6,10 @@ import { esc } from '../format.js';
 import { icons } from '../icons.js';
 import { openMenu } from '../menu.js';
 import { STRIP_SPACE, drawLanes, drawStrip, evPoint, eventsCsv, exportSvg, hostRoom, isTimePlot, laneHost, wireStrip } from './events.js';
+import { arrows, fold, foldTicks, halfTitles, plain, turnLine, unfold } from './fold.js';
 import { drawTicks, laneHtml, wireLanes } from './lane.js';
 import { MAP_MARGIN, barHtml, edges, mapOverlay, paintMap, placeStepsChip, places, wireMap } from './map.js';
-import { MAX_LINES, RAW, atIndex, lineRows, colorOf, colourScale, dimOf, drawMode, fmtNum, gradient, hiddenOf, isAxis, isLog, lineStops, mapFor, mapsOf, nearestIndex, partsOf,
+import { MAX_LINES, RAW, atIndex, lineRows, colorOf, colourScale, dimOf, drawMode, fmtNum, foldAt, gradient, hiddenOf, isAxis, isLog, lineStops, mapFor, mapsOf, mix, nearestIndex, partsOf,
   stackText, stopAt, xKey } from './model.js';
 
 const S = (c, r, cs = 1, rs = 1) => [c, r, cs, rs];
@@ -139,8 +140,8 @@ export class Center {
       if (!c) c = this.makeCard(p);
       c.i = i;
       const range = p.type === 'heat' ? `<button type="button" class="key pc-range" data-act="range" data-i="${i}" data-fid="range:${p.id}" aria-haspopup="menu" aria-expanded="false" title="Colour range"><span>${esc(this.rangeLabel(c, p))}</span>${icons.chevDown}</button>` : '';
-      const legend = p.type === 'multi' || isStacked(this.app.cat, p.x) ? '<span class="pc-legend mono"></span>' : '';
-      c.title.innerHTML = `<span>Plot ${i + 1}</span>${legend}<span class="pc-hid mono">${c.hidText || ''}</span>${range}`;
+      const legend = p.type === 'multi' || p.cut || isStacked(this.app.cat, p.x) ? `<span class="pc-legend mono">${c.legendHtml || ''}</span>` : '';
+      c.title.innerHTML = `<span class="pc-name">Plot ${i + 1}</span>${legend}<span class="pc-hid mono">${c.hidText || ''}</span>${range}`;
       c.card.classList.toggle('sel', i === s.sel);
       c.card.classList.toggle('outline', s.outline !== false);
       c.card.setAttribute('aria-label', `Plot ${i + 1}`);
@@ -188,9 +189,9 @@ export class Center {
   rangeMenu(b, c) {
     const app = this.app, p = app.s.plots[c.i], st = c.entry?.stats;
     const sc = st ? colourScale(p, st) : null, autoHint = st?.auto?.map === 'signed' ? 'symmetric' : 'full';
-    const items = [['auto', 'Auto', autoHint], ['full', 'Full range', 'min – max'], ['clip', 'Clip 1–99 %', 'ignores spikes'], ['sym', 'Symmetric around 0', ''], ['log', 'Log', st?.positive ? '' : 'needs all values > 0']]
+    const items = [['auto', 'Auto', autoHint], ['full', 'Full range', 'min – max'], ['clip', 'Clip 1–99 %', 'ignores spikes'], ['sym', 'Symmetric around 0', ''], ['log', 'Log', st?.positive ? '' : c.entry?.difference ? 'not for a difference' : 'needs all values > 0']]
       .map(([value, name, hint]) => ({ value, current: sc && !p.crange && sc.mode === value, disabled: value === 'log' && !st?.positive,
-        title: value === 'log' && !st?.positive ? 'Greyed: some values are 0 or less' : '',
+        title: value === 'log' && !st?.positive ? `Greyed: ${c.entry?.difference ? 'a difference has no log scale' : 'some values are 0 or less'}` : '',
         html: `<span>${name}</span>${hint ? `<span class="opt-hint">${hint}</span>` : ''}` }));
     items.push({ note: 'Drag the handles on the colour bar to set your own range.' });
     openMenu(b, items, { cls: 'menu-range', align: 'right', label: 'Colour range', onPick: v => app.setRange(c.i, v) });
@@ -320,19 +321,26 @@ export class Center {
   // ── 2D drawing ─────────────────────────────────────────────────────
   drawHeat(c, p, e) {
     const { s, data } = this.app;
-    c.Z = data.arrays[e.z]; c.R = data.arrays[e.raw]; c.XS = data.arrays[e.xs]; c.YS = data.arrays[e.ys];
+    c.parts = e.parts.map(q => ({ ...q, Z: data.arrays[q.z] })); c.XS = data.arrays[e.xs]; c.YS = data.arrays[e.ys];
     c.nx = e.nx; c.ny = e.ny;
     const cat = this.app.cat, lx = isLog(cat, p, 'x'), ly = isLog(cat, p, 'y');
-    const U = places(c.XS, lx), V = places(c.YS, ly), ex = edges(U), ey = edges(V);
-    const xr = toAxis(s.zoom[p.x], lx, c.XS) || [ex.lo, ex.hi], yr = toAxis(s.yzoom[p.id], ly, c.YS) || [ey.lo, ey.hi];
+    const U = c.U = places(c.XS, lx), V = c.V = places(c.YS, ly), ex = edges(U), ey = edges(V);
+    const zx = toAxis(s.zoom[p.x], lx, c.XS), zy = toAxis(s.yzoom[p.id], ly, c.YS);
+    // An axis that comes back, both ways shown: one axis folded at the turn, linear for Plotly (fold.js).
+    const both = a => e.parts.some(q => q[a] !== e.parts[0][a]);
+    c.fold = { x: both('x') ? fold(U, ex, zx, lx) : null, y: both('y') ? fold(V, ey, zy, ly) : null };
+    c.legs = { x: c.fold.x?.legs || plain(e.parts[0].x), y: c.fold.y?.legs || plain(e.parts[0].y) };
+    const xr = c.fold.x?.range || zx || [ex.lo, ex.hi], yr = c.fold.y?.range || zy || [ey.lo, ey.hi];
+    const logx = lx && !c.fold.x, logy = ly && !c.fold.y;
     this.hiddenNote(c, [[lx ? missing(U) : 0, 'column'], [ly ? missing(V) : 0, 'row']]);
     const M = this.topped(MAP_MARGIN, p), sp = this.stackFirst(c, p.x, p.y, M, xr, yr);
     c.baseB = MAP_MARGIN.b;
-    const axis = (name, unit, r, d, log, ticks) => ({ type: log ? 'log' : 'linear', title: { text: titleOf(cat, d, name, unit), font: AXIS_FONT, standoff: 8 }, showgrid: false, zeroline: false,
+    const axis = (name, unit, r, d, log, ticks) => ({ type: log ? 'log' : 'linear', title: { text: d ? titleOf(cat, d, name, unit) : '', font: AXIS_FONT, standoff: 8 }, showgrid: false, zeroline: false,
       showline: false, ticks: '', tickfont: TICK_FONT, automargin: false, range: r, autorange: false, ...ticks });
     const layout = { margin: M, paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)', font: AXIS_FONT, showlegend: false, hovermode: false,
-      dragmode: 'zoom', xaxis: { ...axis(e.x_label, e.x_unit, xr, p.x, lx, sp.x), ...this.xRoom(p) }, yaxis: { ...axis(e.y_label, e.y_unit, yr, p.y, ly, sp.y), nticks: ly ? logTicks(c) : 0 }, shapes: sp.shapes };
-    const trace = { type: 'scatter', x: fromAxis([ex.lo, ex.hi], lx), y: fromAxis([ey.lo, ey.hi], ly), mode: 'markers', marker: { opacity: 0 }, hoverinfo: 'skip' };
+      dragmode: 'zoom', xaxis: { ...axis(e.x_label, e.x_unit, xr, c.fold.x ? null : p.x, logx, sp.x), ...this.xRoom(p) }, yaxis: { ...axis(e.y_label, e.y_unit, yr, c.fold.y ? null : p.y, logy, sp.y), nticks: logy ? logTicks(c) : 0 }, shapes: sp.shapes,
+      annotations: [...(c.fold.x ? halfTitles('x', axisTitle(e.x_label, e.x_unit), AXIS_FONT) : []), ...(c.fold.y ? halfTitles('y', axisTitle(e.y_label, e.y_unit), AXIS_FONT) : [])] };
+    const trace = { type: 'scatter', x: fromAxis(c.fold.x ? xr : [ex.lo, ex.hi], logx), y: fromAxis(c.fold.y ? yr : [ey.lo, ey.hi], logy), mode: 'markers', marker: { opacity: 0 }, hoverinfo: 'skip' };
     this.guard = true;
     window.Plotly.react(c.gd, [trace], layout, { displayModeBar: false, doubleClick: false, responsive: true, scrollZoom: false, showTips: false });
     this.guard = false;
@@ -429,16 +437,17 @@ export class Center {
     const { s, data, cat, mc } = this.app;
     c.rows = null;
     {
-      let X = data.arrays[e.x], Y, R, pins = [];
-      if (e.type === 'cut') {
-        const P = data.arrays[e.z], PR = data.arrays[e.raw];
-        const j = mc.on ? mc.pos[e.other] : null;
-        Y = this.cutLine(e, P, j) || new Float32Array(X.length).fill(NaN);
-        R = this.cutLine(e, PR, j) || new Float32Array(X.length).fill(NaN);
-        pins = this.cutPins(e, p).map(q => ({ c: q.c, y: this.cutLine(e, P, q.j) }));
-      } else { Y = data.arrays[e.y]; R = data.arrays[e.raw]; }
-      c.X = X; c.Y = Y; c.pinYs = pins;
-      const col = colorOf(cat, p);
+      // `live`: the plot's line; a cut of a map shown there and back has one per direction, the way back lighter.
+      const X = data.arrays[e.x], col = colorOf(cat, p), cut = e.type === 'cut';
+      let live, pins = [];
+      if (cut) {
+        const j = mc.on ? foldAt(cat, e.other, mc.pos[e.other]) : null, n = e.parts.length;
+        const line = (k, at) => this.cutLine(e, data.arrays[k], at), none = () => new Float32Array(X.length).fill(NaN);
+        live = e.parts.map((q, k) => ({ y: line(q.z, j) || none(), r: line(q.raw, j) || none(), shade: t => shade(t, k, n), name: q.name }));
+        pins = this.cutPins(e, p).flatMap(q => e.parts.map((part, k) => ({ c: shade(q.c, k, n), y: line(part.z, q.j) })));
+      } else live = [{ y: data.arrays[e.y], r: data.arrays[e.raw], shade: t => t, name: '' }];
+      const planes = cut ? e.parts : [];
+      c.X = X; c.Y = live[0].y; c.live = live; c.pinYs = pins;
       const mode = drawMode(cat, p, X.length);
       const type = X.length > GL_ABOVE ? 'scattergl' : 'scatter';
       const traces = [];
@@ -454,30 +463,34 @@ export class Center {
         return { type, x: GX, y: st ? withGaps(y, st) : y, mode: m, line: { color, width }, marker: { color, size }, connectgaps: false, hoverinfo: 'skip', ...extra };
       };
       if (s.raw && e.has_steps && !e.unit_changed) {
-        if (faint) traces.push({ type, x: X, y: R, mode: 'lines', line: { color: RAW, width: 1.5 }, opacity: 0.3, connectgaps: false, hoverinfo: 'skip' });
-        traces.push(tr(R, RAW, 1.5, 4));
+        if (faint) traces.push({ type, x: X, y: live[0].r, mode: 'lines', line: { color: RAW, width: 1.5 }, opacity: 0.3, connectgaps: false, hoverinfo: 'skip' });
+        for (const l of live) traces.push(tr(l.r, RAW, 1.5, 4));
       }
       for (const q of pins) traces.push(tr(q.y, q.c, 2, 4));
-      if (faint) traces.push({ type, x: X, y: Y, mode: 'lines', line: { color: col, width: 1.5 }, opacity: 0.3, connectgaps: false, hoverinfo: 'skip' });
+      if (faint) traces.push({ type, x: X, y: live[0].y, mode: 'lines', line: { color: col, width: 1.5 }, opacity: 0.3, connectgaps: false, hoverinfo: 'skip' });
       if (st) {
         const nOut = Math.ceil(X.length / st), stops = lineStops(cat, { ...p, cmap: 'auto', rev: false });
         c.blockColours = [];
         for (let b = 0; b < nOut; b++) {
           const colour = stopAt(stops, nOut > 1 ? b / (nOut - 1) : 0.5);
           c.blockColours.push(colour);
-          traces.push({ ...tr(Y, colour, 2, 5), x: X.subarray(b * st, (b + 1) * st), y: Y.subarray(b * st, (b + 1) * st) });
+          for (const l of [...live].reverse()) traces.push({ ...tr(l.y, l.shade(colour), 2, 5), x: X.subarray(b * st, (b + 1) * st), y: l.y.subarray(b * st, (b + 1) * st) });
         }
         this.legend(c, stops, partsOf(cat, p.x)[0], nOut > 1 ? '' : null);
-      } else traces.push(tr(Y, col, 2, 5));
-      const xk = xKey(p), lx = isLog(cat, p, 'x'), ly = isLog(cat, p, 'y');
-      this.hiddenNote(c, [[belowZero(X, [Y], lx, ly), 'point']]);
+      } else {
+        for (const l of [...live].reverse()) traces.push(tr(l.y, l.shade(col), 2, 5));     // the way there on top
+        c.ways = cut ? live.filter(l => l.name).map(l => ({ text: live.length > 2 ? arrows(l.name) : l.name, name: l.name, colour: live.length > 1 ? l.shade(col) : null })) : [];
+        if (cut) this.setLegend(c, c.ways.map(w => `${w.colour ? `<i class="pc-way" style="background:${w.colour}"></i>` : ''}<span title="${esc(w.name)}">${esc(w.text)}</span>`).join(''));
+      }
+      const xk = xKey(p), lx = isLog(cat, p, 'x'), ly = logY(cat, p, e);
+      this.hiddenNote(c, [[belowZero(X, live.map(l => l.y), lx, ly), 'point']]);
       const sweepAxis = !p.index && isAxis(cat, p.x) && p.x !== 'time';
       let xr = toAxis(s.zoom[xk], lx, X);
       if (!xr && sweepAxis) xr = finiteRange(places(X, lx));
       if (!xr && p.index) xr = [0, Math.max(1, X.length - 1)];
       const behind = s.raw && e.has_steps && !e.unit_changed;
-      const yr = toAxis(s.yzoom[p.id], ly, Y) || (e.type === 'cut' ? (ly ? logRange(data.arrays[e.z], behind ? data.arrays[e.raw] : null) : behind ? e.y_range_raw : e.y_range)
-        : e.y_range && ly ? logRange(Y) : e.y_range) || null;
+      const yr = toAxis(s.yzoom[p.id], ly, live[0].y) || (cut ? (ly ? logRange(...planes.flatMap(q => [data.arrays[q.z], behind ? data.arrays[q.raw] : null])) : behind ? e.y_range_raw : e.y_range)
+        : e.y_range && ly ? logRange(live[0].y) : e.y_range) || null;
       const M = this.topped({ l: 64, r: 12, t: 8, b: 42 }, p), sp = this.stackFirst(c, p.x, null, M, xr, null);
       c.baseB = 42;
       const layout = {
@@ -545,12 +558,15 @@ export class Center {
 
   // The title's legend for lines coloured along a map: `Vgt −1 ▬▬ 1 V`, and which lines are drawn.
   legend(c, stops, d, note, range = null) {
-    const el = c.title.querySelector('.pc-legend');
-    if (!el) return;
     const q = dimOf(this.app.cat, d);
     const lo = range ? range[0] : q?.values[0], hi = range ? range[1] : q?.values[q.n - 1];
-    if (note === null) { el.innerHTML = ''; return; }
-    el.innerHTML = `<span>${esc(q?.name || d)} ${esc(fmtNum(lo, 3))}</span><i class="pc-ramp" style="background:${gradient(stops)}"></i><span>${esc(fmtNum(hi, 3))}${q?.unit ? ` ${esc(q.unit)}` : ''}</span>${note ? `<span class="muted">· ${esc(note)}</span>` : ''}`;
+    this.setLegend(c, note === null ? '' : `<span>${esc(q?.name || d)} ${esc(fmtNum(lo, 3))}</span><i class="pc-ramp" style="background:${gradient(stops)}"></i><span>${esc(fmtNum(hi, 3))}${q?.unit ? ` ${esc(q.unit)}` : ''}</span>${note ? `<span class="muted">· ${esc(note)}</span>` : ''}`);
+  }
+
+  setLegend(c, html) {
+    c.legendHtml = html;                                  // render() writes the title again
+    const el = c.title.querySelector('.pc-legend');
+    if (el) el.innerHTML = html;
   }
 
   // The line of a multi-line plot nearest the pointer at point k (on screen, lifted as drawn).
@@ -598,7 +614,7 @@ export class Center {
     // The hovered point: the 1D cursor; on a cut, the pointer over it, else the map cursor; on an independent plot,
     // the pointer over it.
     const cut = e.type === 'cut';
-    const k = !this.app.run.two_d ? s.cur : cut ? (c.hk ?? (this.app.mc.on ? this.app.mc.pos[p.x] : null)) : (c.hk ?? evPoint(this.app, c, p));   // a saved event: its point
+    const k = !this.app.run.two_d ? s.cur : cut ? (c.hk ?? (this.app.mc.on ? foldAt(cat, p.x, this.app.mc.pos[p.x]) : null)) : (c.hk ?? evPoint(this.app, c, p));   // a saved event: its point
     const xText = xv => (isStacked(cat, p.x) && Number.isInteger(xv) ? stackText(cat, p.x, xv) : `${e.x_label} ${fmtNum(xv)}${e.x_unit ? ` ${e.x_unit}` : ''}`);
     const row = c.rows && c.hrow !== null && c.hrow !== undefined ? c.rows.find(q => q.r === c.hrow) : null;
     if (c.rows && s.hover && row && k !== null && k !== undefined && k >= 0 && k < c.X.length) {
@@ -617,7 +633,7 @@ export class Center {
       const xv = c.X[k];
       // A cut's lines: the live one (empty while the map cursor is off the map) and one per pin.
       const own = c.blockColours && isStacked(cat, p.x) ? c.blockColours[Math.floor(k / dimOf(cat, partsOf(cat, p.x)[1]).n)] || col : col;
-      const lines = [{ y: c.Y, c: own }, ...(cut ? (c.pinYs || []).filter(q => q.y) : [])].filter((q, n) => n > 0 || !cut || Number.isFinite(q.y[k]));
+      const lines = [...c.live.map(l => ({ y: l.y, c: l.shade(own) })).filter(q => !cut || Number.isFinite(q.y[k])), ...(cut ? (c.pinYs || []).filter(q => q.y) : [])];
       if (Number.isFinite(xv)) {
         const x = px(xv);
         if (e.sweep_x && x >= 0 && x <= W) html += `<div class="cur-line" style="left:${x}px"></div>`;
@@ -698,8 +714,10 @@ export class Center {
         const xr = ev['xaxis.range[0]'] !== undefined ? [ev['xaxis.range[0]'], ev['xaxis.range[1]']] : ev['xaxis.range'];
         const yr = ev['yaxis.range[0]'] !== undefined ? [ev['yaxis.range[0]'], ev['yaxis.range[1]']] : ev['yaxis.range'];
         if (xr && String(xr) === c.linked) return;            // applyZoom's own: not a zoom to pass on
-        if (xr) app.zoomTo(xKey(p), fromAxis(xr, isLog(app.cat, p, 'x')));       // zooms are kept as values
-        if (yr) app.s.yzoom[p.id] = fromAxis(yr, isLog(app.cat, p, 'y'));
+        const f = c.fold || {};
+        if (xr) app.zoomTo(xKey(p), fromAxis(f.x ? unfold(f.x, xr) : xr, isLog(app.cat, p, 'x')));       // zooms are kept as values
+        if (yr) app.s.yzoom[p.id] = fromAxis(f.y ? unfold(f.y, yr) : yr, logY(app.cat, p, c.entry));
+        if ((xr && f.x) || (yr && f.y)) { this.drawHeat(c, p, c.entry); return; }       // there and back: the same range on both halves
         if (c.kind === 'heat') paintMap(c, p);
         this.overlay(c);
       });
@@ -716,15 +734,26 @@ export class Center {
   stackFirst(c, xd, yd, M, xr, yr) {
     const w = c.area.clientWidth - M.l - M.r, h = c.area.clientHeight - M.t - M.b;
     c.stack = { xd, yd };
-    const sp = stackParts(this.app.cat, xd, yd, w, xr, h, yr);
+    const sp = this.axisParts(c, w, xr, h, yr);
     c.stack.key = sp.key;
+    return sp;
+  }
+
+  // Ticks and lines of the axes that have their own: stacked ones, and a map's folded where the sweep turns.
+  axisParts(c, w, xr, h, yr) {
+    const sp = stackParts(this.app.cat, c.stack.xd, c.stack.yd, w, xr, h, yr);
+    for (const [a, px] of [['x', w], ['y', h]]) {
+      if (!c.fold?.[a]) continue;
+      const t = foldTicks(c.fold[a], px, a);
+      sp[a] = t.ticks; sp.key += `|${t.key}`; sp.shapes.push(...turnLine(a));
+    }
     return sp;
   }
 
   restack(c) {
     const fl = c.gd._fullLayout;
-    if (!c.stack || !fl?.xaxis || (!isStacked(this.app.cat, c.stack.xd) && !isStacked(this.app.cat, c.stack.yd))) return;
-    const sp = stackParts(this.app.cat, c.stack.xd, c.stack.yd, fl.xaxis._length, fl.xaxis.range, fl.yaxis._length, fl.yaxis.range);
+    if (!c.stack || !fl?.xaxis || (!isStacked(this.app.cat, c.stack.xd) && !isStacked(this.app.cat, c.stack.yd) && !c.fold?.x && !c.fold?.y)) return;
+    const sp = this.axisParts(c, fl.xaxis._length, fl.xaxis.range, fl.yaxis._length, fl.yaxis.range);
     if (sp.key === c.stack.key) return;
     c.stack.key = sp.key;
     const upd = { shapes: sp.shapes };
@@ -740,6 +769,7 @@ export class Center {
     for (const c of this.cards.values()) {
       const p = this.app.s.plots[c.i];
       if (!p || !c.drawn || xKey(p) !== key) continue;
+      if (c.fold?.x) { this.drawHeat(c, p, c.entry); this.guard = true; continue; }
       const range = toAxis(values, isLog(this.app.cat, p, 'x'), c.kind === 'heat' ? c.XS : c.X);
       const cur = c.gd._fullLayout?.xaxis?.range;
       c.linked = range ? String(range) : null;           // Plotly tells of it later: see the hook
@@ -792,7 +822,7 @@ export class Center {
       const xa = c.gd._fullLayout.xaxis, ya = c.gd._fullLayout.yaxis;
       // A map card: its canvas image goes under Plotly's (transparent) plot area, and the colour bar beside it.
       const heat = c.kind === 'heat' && !c.canvas.hidden ? { map: c.canvas.toDataURL('image/png'), bar: barExport(c, a) } : null;
-      return { url, title: `Plot ${c.i + 1}`, x: r.left - box.left, y: r.top - box.top, ax: a.left - box.left, ay: a.top - box.top, w: a.width, h: a.height, right: r.right - box.left, bottom: a.bottom - box.top,
+      return { url, title: `Plot ${c.i + 1}`, ways: wayMarks(app.s.plots[c.i]?.cut ? c.ways : []), x: r.left - box.left, y: r.top - box.top, ax: a.left - box.left, ay: a.top - box.top, w: a.width, h: a.height, right: r.right - box.left, bottom: a.bottom - box.top,
         fx: xa._offset, fy: ya._offset, fw: xa._length, fh: ya._length, heat };
     }));
     const lanesBox = !this.lanes.hidden && app.ev ? this.lanes.getBoundingClientRect() : null;
@@ -802,6 +832,7 @@ export class Center {
     if (kind === 'svg') {
       // The frame is the hairline one: exports never draw the selection outline (P8).
       const body = items.map(i => `<text x="${i.x + ox + 64}" y="${i.y + oy + 14}" font-family="Geist, sans-serif" font-size="14" font-weight="600" fill="#181817">${i.title}</text>` +
+        i.ways.map(w => `${w.colour ? `<rect x="${i.x + ox + 64 + w.x}" y="${i.y + oy + 8}" width="14" height="3" rx="1.5" fill="${w.colour}"/>` : ''}<text x="${i.x + ox + 64 + w.tx}" y="${i.y + oy + 13}" font-family="Geist Mono, monospace" font-size="11" fill="#6B6B66">${esc(w.text)}</text>`).join('') +
         `<rect x="${i.ax + ox + i.fx}" y="${i.ay + oy + i.fy}" width="${i.fw}" height="${i.fh}" rx="8" fill="#FBFBFA"/>` +
         (i.heat ? `<image x="${i.ax + ox + i.fx}" y="${i.ay + oy + i.fy}" width="${i.fw}" height="${i.fh}" preserveAspectRatio="none" style="image-rendering:pixelated" href="${i.heat.map}"/>` + barSvg(i.heat.bar, i.ax + ox, i.ay + oy) : '') +
         `<image x="${i.ax + ox}" y="${i.ay + oy}" width="${i.w}" height="${i.h}" href="${i.url}"/>` +
@@ -819,6 +850,11 @@ export class Center {
       const img = await loadImage(i.url);
       const fx = i.ax + ox + i.fx, fy = i.ay + oy + i.fy;
       g.fillStyle = '#181817'; g.font = '600 14px Geist, sans-serif'; g.fillText(i.title, i.x + ox + 64, i.y + oy + 14);
+      g.font = '11px "Geist Mono", monospace';
+      for (const w of i.ways) {
+        if (w.colour) { g.fillStyle = w.colour; g.fillRect(i.x + ox + 64 + w.x, i.y + oy + 8, 14, 3); }
+        g.fillStyle = '#6B6B66'; g.fillText(w.text, i.x + ox + 64 + w.tx, i.y + oy + 13);
+      }
       g.beginPath(); g.roundRect(fx, fy, i.fw, i.fh, 8); g.fillStyle = '#FBFBFA'; g.fill();
       if (i.heat) {
         g.save(); g.beginPath(); g.roundRect(fx, fy, i.fw, i.fh, 8); g.clip(); g.imageSmoothingEnabled = false;
@@ -838,6 +874,12 @@ export class Center {
     }
     cv.toBlob(b => download(b, `${name}.png`), 'image/png');
   }
+}
+
+// A cut's directions beside its title, for export: where each swatch and its text go, from the title's start.
+function wayMarks(ways = []) {
+  let x = 54;
+  return ways.map(w => { const at = { ...w, x, tx: x + (w.colour ? 20 : 0) }; x = at.tx + w.text.length * 6.7 + 12; return at; });
 }
 
 // The colour bar of a map card, for export: its canvas and labels, placed relative to the card's area.
@@ -964,6 +1006,12 @@ function logRange(...arrays) {
   const lo = Math.log10(Math.min(...all)), hi = Math.log10(Math.max(...all)), pad = (hi - lo) * 0.06 || 0.1;
   return [lo - pad, hi + pad];
 }
+
+// A line plot's log y axis; a cut of a difference (forward − backward) has none.
+const logY = (cat, p, e) => isLog(cat, p, 'y') && !(e?.difference && p.type !== 'heat');
+
+// The colour of the k-th of n directions: the way there in the line's own, the others lighter.
+const shade = (colour, k, n) => (k ? mix(colour, '#FFFFFF', n > 2 ? 0.2 + 0.17 * k : 0.5) : colour);
 
 // Fewer labels on a log y axis than Plotly's own, which puts 6, 7, 8, 9 over each other at about two decades.
 const logTicks = c => Math.max(4, Math.round(c.area.clientHeight / 70));

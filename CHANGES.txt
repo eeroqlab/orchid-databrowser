@@ -18,3 +18,11 @@ Changes
    of 0 or less are left out on a log axis and counted beside the plot's name. Swap x and y moved from a key beside
    X axis to a line of its own under the axes. Processing, measurements, Copy Python and thumbnails are unchanged.
    Choices are saved as "scales" with each plot in workspace.json (still version 3).
+
+4. Heatmaps of sweeps that come back (reverse=True). Such an axis has a Direction field under it: Both (the default)
+   shows the way there and the way back side by side, the way back mirrored; Forward and Backward show one of them;
+   Difference shows forward - backward with colours centred on 0. The crosshair, pins and zoom apply to both parts, and
+   the map's cuts draw both directions, the way back in a lighter shade. Processing runs on each direction by itself.
+   Copy Python, the CSV, exports and new previews follow. Such runs open on Both, also from a saved workspace; a
+   preview saved before is drawn as before until Plot 1 changes. Stacked axes, sliders and independent lines keep the
+   order of measurement. Choices are saved as "directions" with each plot in workspace.json (still version 3).

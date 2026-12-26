@@ -397,7 +397,7 @@ def measure_map(z, x, y) -> dict:
 SIGNED = 0.1
 
 
-def auto_colours(values) -> dict:
+def auto_colours(values, centred: bool = False) -> dict:
     """The Auto colour map of a plane (colour.md, "Maps and thumbnails"), which the Plot page and the Browse
     thumbnail both use:
 
@@ -406,6 +406,8 @@ def auto_colours(values) -> dict:
       so values near zero stay light and a deep resonance is dark;
     - otherwise ``"mag"``, light → dark over the data's range.
 
+    ``centred``: ``"signed"`` whatever the signs, as for a difference.
+
     Returns ``{"map", "lo", "hi"}``; ``lo``/``hi`` None when nothing is measured."""
     v = np.asarray(values, dtype=np.float64)
     v = v[np.isfinite(v)]
@@ -413,20 +415,20 @@ def auto_colours(values) -> dict:
         return {"map": "mag", "lo": None, "hi": None}
     lo, hi = float(v.min()), float(v.max())
     big = max(abs(lo), abs(hi))
-    if min(-lo, hi) > SIGNED * big:
+    if centred or min(-lo, hi) > SIGNED * big:
         return {"map": "signed", "lo": -big, "hi": big}
     if lo < 0 and hi <= SIGNED * abs(lo):
         return {"map": "mag-r", "lo": lo, "hi": hi}
     return {"map": "mag", "lo": lo, "hi": hi}
 
 
-def auto_cells(z) -> tuple[np.ndarray, str, float | None, float | None]:
+def auto_cells(z, centred: bool = False) -> tuple[np.ndarray, str, float | None, float | None]:
     """A map's cells as integers 0–99 for a thumbnail, coloured by the Auto rule: ``(cells, cmap, lo, hi)`` with
     -1 for unwritten cells and ``cmap`` ``"signed"`` or ``"mag"``. A mostly negative map (``mag-r``) is flipped
     onto the magnitude scale, so near zero stays light. Shared by the Browse default thumbnail and saved 2D
     previews, so both agree with the Plot page."""
     z = np.asarray(z, dtype=np.float64)
-    auto = auto_colours(z)
+    auto = auto_colours(z, centred)
     lo, hi = auto["lo"], auto["hi"]
     if lo is None:
         return np.full(z.shape, -1, dtype=int), "mag", None, None
@@ -438,16 +440,17 @@ def auto_cells(z) -> tuple[np.ndarray, str, float | None, float | None]:
     return cells, "signed" if auto["map"] == "signed" else "mag", lo, hi
 
 
-def map_stats(values) -> dict:
+def map_stats(values, centred: bool = False) -> dict:
     """What the Plot page needs to set a map's colour range without asking again: min, max, the 1 % and 99 %
-    values, whether every value is positive (Log), and the Auto map."""
+    values, whether every value is positive (Log), and the Auto map. ``centred`` (a difference): colours around 0,
+    never Log."""
     v = np.asarray(values, dtype=np.float64)
     v = v[np.isfinite(v)]
     if not v.size:
         return {"min": None, "max": None, "p1": None, "p99": None, "positive": False, "auto": auto_colours(v)}
     p1, p99 = (float(t) for t in np.percentile(v, [1, 99]))
-    return {"min": float(v.min()), "max": float(v.max()), "p1": p1, "p99": p99, "positive": bool(v.min() > 0),
-            "auto": auto_colours(v)}
+    return {"min": float(v.min()), "max": float(v.max()), "p1": p1, "p99": p99, "positive": bool(v.min() > 0) and not centred,
+            "auto": auto_colours(v, centred)}
 
 
 # ── scales ───────────────────────────────────────────────────────────

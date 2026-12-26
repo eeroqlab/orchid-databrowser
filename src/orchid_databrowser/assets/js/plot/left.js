@@ -5,7 +5,7 @@
 import { esc } from '../format.js';
 import { icons } from '../icons.js';
 import { openMenu } from '../menu.js';
-import { CMAP_MENU, DRAWS, PALETTE, axesOf, catalogue, cmapStops, colorOf, dimOf, dimsOf, gradient, groupOf, hiddenOf, isMap, kindOf,
+import { CMAP_MENU, DRAWS, PALETTE, WAYS, axesOf, catalogue, cmapStops, colorOf, dimOf, dimsOf, gradient, groupOf, halfOf, hiddenOf, isMap, kindOf,
   lineStops, mapFor, mapsOf, qName, readoutGroups, scaleOf, subtitle } from './model.js';
 
 
@@ -58,6 +58,8 @@ function formHtml(app) {
     return `<div class="pf-joined">${field}<button type="button" class="pf-scale${sc.choices.length < 3 ? ' short' : ''}" data-act="f-scale-${a}" data-fid="f-scale-${a}" aria-haspopup="listbox" aria-expanded="false" title="${says}" aria-label="${says}">` +
       `<span>${name}</span>${sc.auto ? '<span class="pf-auto">auto</span>' : ''}<span class="chev-r">${icons.chevDown}</span></button></div>`;
   };
+  // Under an axis that comes back: which direction the map shows.
+  const direction = a => (halfOf(cat, p[a]) ? row(`f-direction-${a}`, 'Direction', wayName(p, a), { aria: `${qName(cat, p[a])} direction: ${wayName(p, a)}` }) : '');
   // Under the axes, so that both fields have the form's full width for their scale button.
   const swap = (tip = 'Swap x and y') => `<button type="button" class="pf-check pf-swap" data-act="f-swap" data-fid="f-swap">${icons.swap}${tip}</button>`;
   const check = (act, label, on, tip = '') => `<button type="button" class="pf-check" role="checkbox" aria-checked="${on}" data-act="${act}" data-fid="${act}"${tip ? ` title="${tip}"` : ''}><span class="idx-box">${on ? icons.check : ''}</span>${label}</button>`;
@@ -88,7 +90,7 @@ function formHtml(app) {
     const m = mapFor(cat, s.plots, p), mi = s.plots.indexOf(m);
     const along = [m.x, m.y].map(d => `<button type="button" class="seg-opt mono${p.x === d ? ' on' : ''}" role="radio" aria-checked="${p.x === d}" data-act="f-along" data-along="${esc(d)}" data-fid="f-along-${esc(d)}">${esc(qName(cat, d))}</button>`).join('');
     fields = `${maps.length > 1 ? row('f-map', 'Map', `Plot ${mi + 1}`, { unit: qName(cat, m.z) }) : ''}
-      ${values(true, `from Plot ${mi + 1}`)}
+      ${Object.values(m.directions || {}).includes('difference') ? readout(true, `from Plot ${mi + 1}`) : values(true, `from Plot ${mi + 1}`)}
       ${component(true)}
       ${seg('Along', 'pf-along', along, scaled('', 'x', 'X axis'))}
       <p class="note pf-hint">${esc(KIND_HINT.cut(hiddenOf(cat, p, s.plots), `Plot ${mi + 1}`))}</p>
@@ -98,7 +100,9 @@ function formHtml(app) {
     if (kind === 'heat') {
       fields = `${head}
         ${scaled(axisRow('f-x', 'X axis', p.x), 'x', 'X axis')}
+        ${direction('x')}
         ${scaled(axisRow('f-y', 'Y axis', p.y), 'y', 'Y axis')}
+        ${direction('y')}
         ${swap()}
         ${cmapField(cmapStops(p.cmap || 'auto', p.rev))}`;
     } else if (kind === 'multi') {
@@ -212,6 +216,16 @@ function scaleMenu(app, anchor, a) {
   openMenu(anchor, items, { label: 'Scale', align: 'right', cls: 'menu-scale', onPick: v => app.formChange(`scale_${a}`, v) });
 }
 
+const wayName = (p, a) => WAYS.find(([k]) => k === (p.directions?.[a] || 'both'))[1];
+
+function directionMenu(app, anchor, a) {
+  const cur = wayName(app.s.plots[app.ui.form.target], a);
+  const hint = { both: 'side by side', difference: 'forward − backward' };
+  if (a === 'y') hint.both = 'one above the other';
+  openMenu(anchor, WAYS.map(([value, name]) => ({ value, current: name === cur, html: `<span>${name}</span>${hint[value] ? `<span class="opt-hint">${hint[value]}</span>` : ''}` })),
+    { label: 'Direction', field: true, cls: 'menu-select', onPick: v => app.formChange(`direction_${a}`, v) });
+}
+
 export function renderLeft(el, app) {
   const { s, cat, run, ui } = app;
   const head = `<header class="plot-head"><h2 class="plot-title">Plots</h2></header>`;
@@ -227,7 +241,7 @@ export function renderLeft(el, app) {
     return `<div class="pl-row${i === s.sel ? ' sel' : ''}" role="listitem">${i === s.sel ? '<span class="selbar" aria-hidden="true"></span>' : ''}
       <button type="button" class="pl-main" data-act="select" data-i="${i}" data-fid="row:${p.id}" aria-pressed="${i === s.sel}">
         ${tile}
-        <span class="pl-text"><span class="pl-name">Plot ${i + 1}</span><span class="pl-sub">${esc(subtitle(cat, p))}</span></span>
+        <span class="pl-text"><span class="pl-name">Plot ${i + 1}</span><span class="pl-sub" title="${esc(subtitle(cat, p))}">${esc(subtitle(cat, p))}</span></span>
       </button>
       <button type="button" class="key icon pl-more" data-act="more" data-i="${i}" data-fid="more:${p.id}" aria-label="Plot ${i + 1} actions" aria-haspopup="listbox" aria-expanded="false">${icons.more}</button>
     </div>`;
@@ -299,6 +313,7 @@ export function wireLeft(el, app) {
     else if (act === 'f-x') (app.run.two_d ? axisMenu2d : axisMenu)(app, b, 'x');
     else if (act === 'f-z') axisMenu2d(app, b, 'z');
     else if (act === 'f-scale-x' || act === 'f-scale-y') scaleMenu(app, b, act.at(-1));
+    else if (act === 'f-direction-x' || act === 'f-direction-y') directionMenu(app, b, act.at(-1));
     else if (act === 'f-per') axisMenu2d(app, b, 'per');
     else if (act === 'f-waterfall') app.formChange('waterfall');
     else if (act === 'f-type') app.formChange('type', b.dataset.type);
