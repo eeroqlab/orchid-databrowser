@@ -7,7 +7,7 @@
 // R4), and the heading of the group at the top stays
 // pinned while its rows scroll (a copy drawn over the list, the same size, pushed up by the next one).
 
-import { clock, duration, esc, fridgeColour, pct, took } from './format.js';
+import { clock, duration, esc, fridgeColour, pct, shortId, took } from './format.js';
 import { icons } from './icons.js';
 import { byHour, dayLabel, fridgeCounts, hourSpan, items, scopeRuns, scopeStars, filterRuns, sections, seriesRange, seriesTimes, thin } from './model.js';
 import { drawInto } from './thumbs.js';
@@ -51,7 +51,7 @@ function readoutNames(run) { return run.readouts.map(r => r.name).join(' · '); 
 function star(app, run, extra = '') {
   const on = app.starred.has(run.path);
   return `<button type="button" class="star ${on ? 'on' : ''} ${extra}" data-act="star" data-path="${esc(run.path)}" data-fid="star:${esc(run.path)}" ` +
-    `aria-pressed="${on}" aria-label="${on ? 'Unstar' : 'Star'} run ${esc(run.id)}" title="${on ? 'Unstar' : 'Star'} (S)">${on ? icons.starFilled : icons.star}</button>`;
+    `aria-pressed="${on}" aria-label="${on ? 'Unstar' : 'Star'} run ${esc(shortId(run.id))}" title="${on ? 'Unstar' : 'Star'} (S)">${on ? icons.starFilled : icons.star}</button>`;
 }
 
 // One line of squares, oldest to newest (drawn right to left, so newest first here). A long series (polish-07: ×40 in an hour) shows its newest 5 and `+N`,
@@ -63,7 +63,7 @@ function squares(app, runs) {
   for (const r of rest) by[r.status] = (by[r.status] || 0) + 1;
   const more = rest.length ? `<span class="sq-more mono" title="${rest.length} earlier: ${esc(Object.entries(by).map(([k, v]) => `${v} ${k}`).join(', '))}">+${rest.length}</span>` : '';
   return `<span class="squares">${shown.map(r =>
-    `<i class="sq s-${r.status} ${app.s.sel === r.path ? 'sel' : ''}" title="${esc(r.id)} · ${esc(r.status)}"></i>`).join('')}${more}</span>`;
+    `<i class="sq s-${r.status} ${app.s.sel === r.path ? 'sel' : ''}" title="${esc(shortId(r.id))} · ${esc(r.status)}"></i>`).join('')}${more}</span>`;
 }
 
 function timeRange(runs) {
@@ -76,7 +76,7 @@ function timeRange(runs) {
 // One line per run (polish-08 R1): star, ID, preview, procedure with its readout and a badge unless it completed, grid,
 // start, took. When the rows under one heading mix fridges (polish-09 F2) the ID is followed by the fridge: its colour
 // dot and name.
-const ridCell = (id, fridge, cls = '') => `<span class="rid mono"><span class="rno${cls}">${esc(id)}</span>` +
+const ridCell = (id, fridge, cls = '', folder = id) => `<span class="rid mono"><span class="rno${cls}"${folder === id ? '' : ` title="${esc(folder)}"`}>${esc(id)}</span>` +
   `${fridge === undefined ? '' : `<span class="rfr"><i style="background:${fridgeColour(fridge)}"></i><span>${esc(fridge)}</span></span>`}</span>`;
 const selbar = '<span class="selbar" aria-hidden="true"></span>';
 const thumbCell = path => `<span class="well mini thumb" data-thumb="${esc(path)}"></span>`;
@@ -86,10 +86,10 @@ const gridCell = r => `<span class="rgrid mono" title="${esc(r.grid)}">${esc(r.g
 
 function runRow(app, it, fr) {
   const r = it.run, sel = app.s.sel === r.path;
-  const said = `Run ${r.id} ${r.name}${fr ? `, ${r.fridge}` : ''}${r.status === 'completed' ? '' : `, ${r.status}`}`;
+  const said = `Run ${shortId(r.id)} ${r.name}${fr ? `, ${r.fridge}` : ''}${r.status === 'completed' ? '' : `, ${r.status}`}`;
   return `<div class="row-wrap ${it.child ? 'child' : ''} ${sel ? 'selected' : ''}" data-path="${esc(r.path)}">${sel ? selbar : ''}
     <button type="button" class="lrow" data-act="select" data-path="${esc(r.path)}" data-fid="row:${esc(r.path)}" aria-pressed="${sel}" aria-label="${esc(said)}">
-      <span class="rstar"></span>${ridCell(r.id, fr ? r.fridge : undefined)}${thumbCell(r.path)}
+      <span class="rstar"></span>${ridCell(shortId(r.id), fr ? r.fridge : undefined, '', r.id)}${thumbCell(r.path)}
       <span class="rmain" title="${whatTip(r)}">${what(r)}${statusBadge(app, r, 'ibadge')}</span>${gridCell(r)}
       <span class="rtime mono">${clock(r.started)}</span><span class="rtook mono" title="${duration(r.dur)}">${took(r.dur)}</span>
     </button>${star(app, r)}</div>`;
@@ -106,7 +106,7 @@ function seriesRow(app, it, fr) {
 }
 
 function missingRow(path) {
-  return `<div class="row-wrap missing"><div class="lrow"><span class="rstar"></span><span class="rid mono"><span class="rno">${esc(path.split('/').pop())}</span></span>
+  return `<div class="row-wrap missing"><div class="lrow"><span class="rstar"></span><span class="rid mono"><span class="rno">${esc(shortId(path.split('/').pop()))}</span></span>
     <span class="rmain"><span class="rname">missing</span><span class="rgrid mono" title="${esc(path)}">${esc(path)}</span></span></div>
     <button type="button" class="key small" data-act="unstar" data-path="${esc(path)}" data-fid="unstar:${esc(path)}">Unstar</button></div>`;
 }

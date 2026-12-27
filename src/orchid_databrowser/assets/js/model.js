@@ -1,5 +1,7 @@
 // What to show, as plain data: scope, filters, counts, sections and items. No DOM.
 
+import { shortId } from './format.js';
+
 export const STATUSES = ['completed', 'stopped', 'error', 'running', 'interrupted'];
 
 // ── days and hours (polish-07) ───────────────────────────────────────
@@ -181,7 +183,7 @@ export function items(section, s, expanded) {
 
 export function seriesRange(runs) {
   const ids = runs.map(r => r.id).sort();
-  return `${ids[0]}–${ids[ids.length - 1]}`;
+  return `${shortId(ids[0])}–${shortId(ids[ids.length - 1])}`;
 }
 
 export function seriesTimes(runs) {

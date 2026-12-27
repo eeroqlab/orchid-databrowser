@@ -191,7 +191,7 @@ def describe(run_dir: str, rel: str, day: str, fridge: str) -> dict:
         "number": run_number(run_id),
         "day": day,
         "fridge": fridge if fridge != NONE else (pick("fridge") or NONE),
-        "name": procedure.get("name") or run_id,
+        "name": procedure.get("name") or (m.group(1) if (m := _ID.match(run_id)) else run_id),
         "kind": kind,
         "status": meta.get("status") or "running",
         "started": started.isoformat() if hasattr(started, "isoformat") else started,

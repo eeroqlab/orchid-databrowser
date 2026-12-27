@@ -3,7 +3,7 @@
 // trailing dims, the preview record) from /api/run when a run is selected.
 
 import { getJSON, postJSON } from './api.js';
-import { clockSeconds, duration, esc, pct, range, size, stamp } from './format.js';
+import { clockSeconds, duration, esc, pct, range, shortId, size, stamp } from './format.js';
 import { copyText } from './clip.js';
 import { icons } from './icons.js';
 import { drawInto } from './thumbs.js';
@@ -163,7 +163,7 @@ export class Inspector {
     const key = (act, label, tip, icon, more = '') => `<span class="akey"><button type="button" class="key icon" data-act="${act}" data-fid="insp:${act}" title="${tip}" aria-label="${tip}"${more}>${icon}</button><span class="ak-name" aria-hidden="true">${label}</span></span>`;
     this.el.innerHTML = `<div class="pane-body insp">
       <div class="insp-head">
-        <div class="insp-title"><span class="big mono">${esc(run.id)}</span><span class="pname">${esc(run.name)}</span><span class="muted">${esc(stateText(run, w))}</span></div>
+        <div class="insp-title"><span class="big mono"${shortId(run.id) === run.id ? '' : ` title="${esc(run.id)}"`}>${esc(shortId(run.id))}</span><span class="pname" title="${esc(run.name)}">${esc(run.name)}</span><span class="muted">${esc(stateText(run, w))}</span></div>
       </div>
       <div class="well preview thumb" data-thumb="${esc(path)}" role="img" aria-label="Preview${pv ? `: ${esc(pv.badge)}` : ''}"${pv?.span ? ` title="${pv.span}"` : ''}>${slice}${pv ? `<span class="badge dark ro-badge">${esc(pv.badge)}</span>` : ''}${thumb ? '' : '<span class="muted wait">preview…</span>'}</div>
       <div class="actions">

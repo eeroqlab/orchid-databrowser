@@ -2,6 +2,10 @@
 
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// A run's ID as shown: the number its folder's name starts with, without any text after it ("0003_He_Isw_ramp" -> "0003").
+// A name without a number is shown whole.
+export const shortId = id => /^\d+/.exec(id)?.[0] ?? String(id ?? '');
+
 export function num(v) {
   if (v === null || v === undefined || !isFinite(v)) return '—';
   if (v === 0) return '0';

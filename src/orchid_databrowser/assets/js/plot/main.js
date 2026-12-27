@@ -3,7 +3,7 @@
 // while the run is still being written, and the keyboard.
 
 import { copyText } from '../clip.js';
-import { esc } from '../format.js';
+import { esc, shortId } from '../format.js';
 import { closeMenu, menuOpen } from '../menu.js';
 import { Center, layoutById } from './center.js';
 import { renderLeft, wireLeft } from './left.js';
@@ -1247,9 +1247,9 @@ async function start() {
     app.run = run;
     app.cat = catalogue(run);
     const root = (roots || []).find(r => r.id === ROOT || String(r.i) === ROOT);
-    $('#crumbs').innerHTML = [root?.name ?? 'Data', run.day, run.fridge, run.id].filter(Boolean)
+    $('#crumbs').innerHTML = [root?.name ?? 'Data', run.day, run.fridge, shortId(run.id)].filter(Boolean)
       .map((t, i, a) => `<span class="${i ? 'mono' : ''}">${esc(t)}</span>`).join('<span class="sep">/</span>');
-    document.title = [run.id, run.fridge, 'Plot'].filter(Boolean).join(' · ');
+    document.title = [shortId(run.id), run.fridge, 'Plot'].filter(Boolean).join(' · ');
     // A state in the URL (a reload, Back, a link) wins; else the workspace saved with the run; else the defaults.
     app.s = fromHash();
     if (!app.s) { app.ui.dropped = 0; app.s = fromWorkspace(run.workspace) || fresh(); }

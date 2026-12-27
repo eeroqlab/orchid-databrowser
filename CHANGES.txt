@@ -53,3 +53,7 @@ Changes
    With All fridges, rows name the fridge only where the runs under one heading are from several. New file
    ~/.orchid/databrowser/fridges.json (the choice, and a colour for each fridge that has none of its own). Links made
    before still work. /api/index no longer sends each day's "hours".
+
+8. Run folders named with text after the number (0003_He_Isw_ramp) show only the number, 0003, in the run list, the right
+   pane and the Plot page; the folder's name is on hover and in Details' path. Folders, links, stars, Copy and exported
+   file names are unchanged. A long procedure name is cut with "..." on one line in the right pane too, whole on hover.

@@ -909,3 +909,47 @@ class TestHoursBar:
         got = browse_page(shared, chrome, "window.__k || null", "document.querySelector('.hkey.on').focus()", key("ArrowRight"), key("ArrowRight"), key("ArrowLeft"),
                           f"window.__k = [document.activeElement.dataset.hour, {self.ON}, document.querySelector('.hours .track').getAttribute('role')]", day="2026-12-18", fridge="a")
         assert got == ["18", [19], "tablist"]                                       # ← and → move; Enter presses the key
+
+
+# ── run folders named ID + text, and long procedure names ─────────────────────────────────────────────────────────
+
+LONG = "He_Isw_ramp_with_a_procedure_name_that_goes_on_much_longer_than_any_row_or_pane_can_show_it"
+
+
+@pytest.fixture(scope="module")
+def named(tmp_path_factory):
+    """12-18 on `a`: 0001_first and 0002_second, one series; 0003_He_Isw_ramp with a long name and an error; `notes`,
+    a folder without a number."""
+    from werkzeug.serving import make_server
+    tmp = tmp_path_factory.mktemp("named")
+    for rel, name, hm, status in [("0001_first", "rep", "10:00", "completed"), ("0002_second", "rep", "10:05", "completed"),
+                                  ("0003_He_Isw_ramp", LONG, "10:10", "error"), ("notes", "n", "10:15", "completed")]:
+        _run(tmp / "lab", f"2026-12-18/a/{rel}", name, f"2026-12-18T{hm}:00-06:00", status)
+    srv = make_server("127.0.0.1", 0, create_app([tmp / "lab"], store=Store(tmp / "home"), workers=0), threaded=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    yield {"base": base, "rid": json.load(urllib.request.urlopen(f"{base}/api/roots"))[0]["id"]}
+    srv.shutdown()
+
+
+class TestIdPlusTextFolders:
+    SEL = "2026-12-18/a/0003_He_Isw_ramp"
+
+    def test_the_list_shows_only_the_number(self, named, chrome):
+        got = browse_page(named, chrome, """(() => { const n = [...document.querySelectorAll('.vspace .rno')]; return n.length && [n.map(e => e.textContent).sort(), n.find(e => e.textContent === '0003').title,
+          [...document.querySelectorAll('.vspace .lrow')].filter(e => (e.getAttribute('aria-label') || '').startsWith('Run 0003 ')).length]; })()""", day="2026-12-18", fridge="a")
+        assert got == [["0001–0002", "0003", "notes"], "0003_He_Isw_ramp", 1]
+
+    @pytest.mark.parametrize("width", [1440, 1220])
+    def test_a_long_name_is_cut_and_moves_nothing(self, named, chrome, width):
+        got = browse_page(named, chrome, f"""(() => {{ const row = document.querySelector('.row-wrap.selected'), p = document.querySelector('.insp .pname'); if (!row || !p) return null;
+          const R = e => e.getBoundingClientRect(), n = row.querySelector('.rname'), b = row.querySelector('.ibadge'), m = row.querySelector('.rmain'), pane = document.querySelector('.pane.right');
+          const cut = e => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow, times = [...document.querySelectorAll('.vspace .rtime:not(.rspan)')].map(e => Math.round(R(e).left));
+          return {{row: cut(n), tip: m.title.startsWith({json.dumps(LONG)}), badge: R(b).right <= R(m).right + .5, times: new Set(times).size,
+                   big: document.querySelector('.insp .big').textContent, insp: cut(p), full: p.title, line: p.offsetHeight < 30, fits: R(p).right <= R(pane).right - 15}}; }})()""",
+                          day="2026-12-18", fridge="a", sel=self.SEL, width=width)
+        assert got == {"row": "ellipsis", "tip": True, "badge": True, "times": 1, "big": "0003", "insp": "ellipsis", "full": LONG, "line": True, "fits": True}
+
+    def test_the_folder_is_still_the_whole_name(self, named, chrome):
+        got = browse_page(named, chrome, "__browse.s.sel === __browse.runs.find(r => r.number === 3).path && new URLSearchParams(location.hash.slice(1)).get('sel')", day="2026-12-18", fridge="a", sel=self.SEL)
+        assert got == self.SEL                                                  # links, stars and Copy use the folder

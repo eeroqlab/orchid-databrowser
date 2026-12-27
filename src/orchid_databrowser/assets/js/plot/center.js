@@ -2,7 +2,7 @@
 // own HTML layer over each plot for the cursor, its chips, the steps chip and the hatching of a run still writing.
 // Plotly draws the data and the axes; positions on the layer come from Plotly's axes after every draw or zoom.
 
-import { esc } from '../format.js';
+import { esc, shortId } from '../format.js';
 import { icons } from '../icons.js';
 import { openMenu } from '../menu.js';
 import { STRIP_SPACE, drawLanes, drawStrip, evPoint, eventsCsv, exportSvg, hostRoom, isTimePlot, laneHost, wireStrip } from './events.js';
@@ -90,7 +90,7 @@ export class Center {
       <button type="button" class="key icon" data-act="python" data-fid="python" title="Copy Python" aria-label="Copy Python">${icons.code}</button>
     </div>` : '';
     this.head.innerHTML = `<button type="button" class="key icon" data-act="back" data-fid="back" title="Back to Browse (Esc)" aria-label="Back to Browse">${icons.back}</button>
-      <h1 class="ct-id mono">${esc(run.id)}</h1>${live}${keys}`;
+      <h1 class="ct-id mono"${shortId(run.id) === run.id ? '' : ` title="${esc(run.id)}"`}>${esc(shortId(run.id))}</h1>${live}${keys}`;
   }
 
   headClick(e) {
