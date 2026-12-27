@@ -329,7 +329,8 @@ class TestLines:
             exec(compile(text, "<copied>", "exec"), scope)
             np.testing.assert_array_equal(scope["x1"], UP)
             for part in e["parts"]:
-                np.testing.assert_allclose(scope["y1" if directions else f"y1_{part['x']}"], arrays[part["y"]])
+                # the copied code subtracts the directions in the run's float32, the page in float64
+                np.testing.assert_allclose(scope["y1" if directions else f"y1_{part['x']}"], arrays[part["y"]], rtol=1e-7, atol=1e-6)
 
     def test_copy_python_reads_as_plain_numpy(self, root):
         text = plotdata.python_text("r", open_run(root / "line"), [LINE])
