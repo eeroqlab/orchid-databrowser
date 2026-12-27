@@ -472,13 +472,11 @@ h1, h2, p { margin: 0; }
 .pname { font-weight: 600; font-size: 15px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }      /* a long name: one line, whole on hover */
 .preview { height: 196px; border-radius: 11px; }
 .preview .wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
-.actions { display: flex; flex-wrap: nowrap; gap: 4px; margin: 14px 0 6px; }
+.actions { display: flex; flex-wrap: nowrap; gap: 8px; margin: 14px 0 6px; }
 .actions .key { height: 36px; }
-.actions .key.go { flex: 1 1 auto; min-width: 0; padding: 0 10px; margin-right: 4px; justify-content: center; white-space: nowrap; }
+.actions .key.go { flex: 1 1 auto; min-width: 0; padding: 0 10px; justify-content: center; white-space: nowrap; }
 .actions .key.icon { flex: none; width: 36px; padding: 0; justify-content: center; }
 .actions .key.icon[aria-pressed="true"] { color: var(--text); }
-.akey { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 40px; flex: none; }      /* polish-08 I2 */
-.ak-name { font-size: 11px; line-height: 14px; color: var(--muted); }
 .kvs { display: flex; flex-direction: column; }
 .kvs[hidden] { display: none; }
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--hairline); align-items: baseline; font-size: 13px; }

@@ -57,3 +57,5 @@ Changes
 8. Run folders named with text after the number (0003_He_Isw_ramp) show only the number, 0003, in the run list, the right
    pane and the Plot page; the folder's name is on hover and in Details' path. Folders, links, stars, Copy and exported
    file names are unchanged. A long procedure name is cut with "..." on one line in the right pane too, whole on hover.
+
+9. Browse, right pane: no text under the icon keys (Star, Copy, Python, Folder); their names are on hover.

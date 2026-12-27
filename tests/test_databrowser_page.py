@@ -646,13 +646,13 @@ class TestInspectorEssentials:
         got = browse_page(browse, chrome, f"""{INSP} ? {{top: document.querySelector('.insp-title').innerText.replace(/\\s+/g, ' '),
           order: [...document.querySelector('.insp').children].map(e => e.className.split(' ')[0] || e.id),
           rows: [...document.querySelectorAll('.essentials .kv')].map(r => [r.querySelector('.k').textContent, r.querySelector('.v').innerText]),
-          keys: [...document.querySelectorAll('.akey')].map(k => [k.innerText.trim(), k.querySelector('button').title, k.offsetWidth <= 46, k.querySelector('button').offsetWidth])}} : null""",
+          keys: [...document.querySelectorAll('.actions .key.icon')].map(k => [k.innerText.trim(), k.title, k.getAttribute('aria-label') === k.title, k.offsetWidth])}} : null""",
                           day=days[0], sel=f"{days[0]}/a/0006")
         assert got["top"] == "0006 line sweep · stopped"
         assert got["order"] == ["insp-head", "well", "actions", "kvs", "details-key", "kvs"]
         assert got["rows"] == [["axis 0", "x 0 … 1 V · 5"], ["readout", "sig · mV"], ["started · took", "14:20:00 · 30 s"]]      # no sample or operator here
-        assert [k[0] for k in got["keys"]][:3] == ["Star", "Copy", "Python"] and [k[1] for k in got["keys"]][:2] == ["Star run", "Copy path"]
-        assert all(k[2] and k[3] == 36 for k in got["keys"])
+        assert [k[1] for k in got["keys"]][:3] == ["Star run", "Copy path", "Copy Python to open this run"]
+        assert all(k[0] == "" and k[2] and k[3] == 36 for k in got["keys"])       # icons only: the name is on hover
 
     def test_details_are_closed_until_opened_and_stay_so(self, browse, chrome, days):
         fold = "[document.querySelector('.details-key').getAttribute('aria-expanded'), document.querySelector('#insp-details').hidden]"

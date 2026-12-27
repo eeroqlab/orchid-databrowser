@@ -159,8 +159,8 @@ export class Inspector {
     const rootName = app.rootInfo()?.name || '';
     const done = act => this.copied === act ? icons.check : '';
     const starTip = starOn ? 'Unstar run' : 'Star run';
-    // I2: an icon key with its short name under it (the button carries the full name).
-    const key = (act, label, tip, icon, more = '') => `<span class="akey"><button type="button" class="key icon" data-act="${act}" data-fid="insp:${act}" title="${tip}" aria-label="${tip}"${more}>${icon}</button><span class="ak-name" aria-hidden="true">${label}</span></span>`;
+    // An icon key; its name is on hover and for screen readers.
+    const key = (act, tip, icon, more = '') => `<button type="button" class="key icon" data-act="${act}" data-fid="insp:${act}" title="${tip}" aria-label="${tip}"${more}>${icon}</button>`;
     this.el.innerHTML = `<div class="pane-body insp">
       <div class="insp-head">
         <div class="insp-title"><span class="big mono"${shortId(run.id) === run.id ? '' : ` title="${esc(run.id)}"`}>${esc(shortId(run.id))}</span><span class="pname" title="${esc(run.name)}">${esc(run.name)}</span><span class="muted">${esc(stateText(run, w))}</span></div>
@@ -168,10 +168,10 @@ export class Inspector {
       <div class="well preview thumb" data-thumb="${esc(path)}" role="img" aria-label="Preview${pv ? `: ${esc(pv.badge)}` : ''}"${pv?.span ? ` title="${pv.span}"` : ''}>${slice}${pv ? `<span class="badge dark ro-badge">${esc(pv.badge)}</span>` : ''}${thumb ? '' : '<span class="muted wait">preview…</span>'}</div>
       <div class="actions">
         <button type="button" class="key go" data-act="open" data-fid="insp:open" title="Open in Plot (Enter)">${icons.plot}<span>Open in Plot</span></button>
-        ${key('star', starOn ? 'Unstar' : 'Star', starTip, starOn ? icons.starFilled : icons.star, ` data-path="${esc(path)}" aria-pressed="${starOn}"`)}
-        ${key('copy', 'Copy', 'Copy path', done('copy') || icons.copy)}
-        ${key('python', 'Python', 'Copy Python to open this run', done('python') || icons.code, detail ? '' : ' disabled')}
-        ${detail && detail.can_reveal ? key('reveal', 'Folder', REVEAL, icons.reveal) : ''}
+        ${key('star', starTip, starOn ? icons.starFilled : icons.star, ` data-path="${esc(path)}" aria-pressed="${starOn}"`)}
+        ${key('copy', 'Copy path', done('copy') || icons.copy)}
+        ${key('python', 'Copy Python to open this run', done('python') || icons.code, detail ? '' : ' disabled')}
+        ${detail && detail.can_reveal ? key('reveal', REVEAL, icons.reveal) : ''}
       </div>
       <div class="kvs essentials">${axisRows(run, detail)}${readoutRows(readouts)}${eventsRow(run, detail)}
         ${pairRow([['started', clockSeconds(run.started)], ['took', run.dur === null || run.dur === undefined ? '' : duration(run.dur)]], run.started ? stamp(run.started) : '')}
