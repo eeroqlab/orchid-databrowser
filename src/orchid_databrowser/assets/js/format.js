@@ -66,6 +66,8 @@ export function pct(f) {
 
 export const STATUS_LABEL = { completed: 'Completed', stopped: 'Stopped', error: 'Error', running: 'Running', interrupted: 'Interrupted' };
 
-// Fridges in Browse (colour.md): muted on purpose, always beside the name; any other fridge is grey.
-export const FRIDGE_COLOURS = { bluefors: '#5E7FA8', iceox: '#7E8F4E' };
-export const fridgeColour = f => FRIDGE_COLOURS[f] || '#C8C8C3';
+// Fridges in Browse: muted on purpose, always beside the name. The server sends the open root's colours (colour.md's,
+// and one kept for each other fridge).
+let fridgeColours = {};
+export const setFridgeColours = map => { fridgeColours = map || {}; };
+export const fridgeColour = f => fridgeColours[f] || '#8E8E88';

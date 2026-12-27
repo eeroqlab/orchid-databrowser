@@ -6,6 +6,8 @@
 - ``prefs.json``: the data roots, in order, each ``{"id", "path", "label", "kind"}`` (``roots.py``). Older files
   list roots as plain paths; they are read as entries, their kind decided when first read. An old ``view`` key
   (the card view is gone) is ignored and dropped at the next save.
+- ``fridges.json``: per data root (its absolute path), the fridge the page is showing (``chosen``, null for All
+  fridges; absent until the root is first opened) and the colours given to fridges colour.md has none for.
 
 Reading is forgiving: a missing or damaged file reads as empty.
 """
@@ -14,12 +16,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
 
 
 KINDS = ("local", "nas")
+# Fridges in Browse (orchid's docs/design/colour.md), and what other fridges get, in order of first appearance.
+FRIDGE_COLOURS = {"bluefors": "#5E7FA8", "iceox": "#7E8F4E"}
+FALLBACK = ("#A0715E", "#8A6FA8", "#5E9A97", "#A89A5E", "#9A5E7F")
+FALLBACK_REST = "#8E8E88"
 
 
 def home() -> Path:
@@ -70,6 +77,48 @@ class Store:
                 entries.append({"root": root, "path": path})
             _save(self._stars_path, {"version": 1, "starred": entries})
             return [e for e in entries if e["root"] == root]
+
+    # ── fridges ──────────────────────────────────────────────────────
+
+    @property
+    def _fridges_path(self) -> Path:
+        return self.folder / "fridges.json"
+
+    def _fridges(self) -> dict:
+        roots = _load(self._fridges_path).get("roots")
+        return {k: v for k, v in roots.items() if isinstance(v, dict)} if isinstance(roots, dict) else {}
+
+    def _save_fridges(self, root: str, **changes) -> None:
+        roots = self._fridges()
+        roots[root] = {**roots.get(root, {}), **changes}
+        _save(self._fridges_path, {"version": 1, "roots": roots})
+
+    def chosen_fridge(self, root: str) -> dict | None:
+        """``{"chosen": name or None for All fridges}``, or None if this root was never opened."""
+        entry = self._fridges().get(root, {})
+        ok = "chosen" in entry and (entry["chosen"] is None or isinstance(entry["chosen"], str))
+        return {"chosen": entry["chosen"]} if ok else None
+
+    def choose_fridge(self, root: str, fridge: str | None) -> None:
+        with self._lock:
+            self._save_fridges(root, chosen=fridge)
+
+    def fridge_colours(self, root: str, names: list[str]) -> dict[str, str]:
+        """The colour of every fridge of *root*: colour.md's, else its saved fallback. *names*, in order of first
+        appearance, get the next free fallback colour if they have none, which is kept from then on."""
+        with self._lock:
+            saved = self._fridges().get(root, {}).get("colours")
+            saved = {k: v for k, v in saved.items() if isinstance(v, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", v)} \
+                if isinstance(saved, dict) else {}
+            new = [n for n in names if n not in FRIDGE_COLOURS and n not in saved]
+            for n in new:
+                saved[n] = next((c for c in FALLBACK if c not in saved.values()), FALLBACK_REST)
+            if new:
+                try:
+                    self._save_fridges(root, colours=saved)
+                except OSError:
+                    pass                               # the colours still hold for this answer
+            return {**saved, **FRIDGE_COLOURS}
 
     # ── prefs ────────────────────────────────────────────────────────
 

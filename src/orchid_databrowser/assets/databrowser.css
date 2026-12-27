@@ -62,6 +62,8 @@ h1, h2, p { margin: 0; }
 .crumbs-top { display: flex; align-items: center; gap: 8px; color: var(--muted); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crumbs-top .sep { opacity: .5; }
 .crumbs-top > :last-child { color: var(--text); }
+.crumb-fridge { min-width: 0; border: 0; padding: 2px 4px; margin: -2px -4px; border-radius: 5px; background: transparent; font: inherit; overflow: hidden; text-overflow: ellipsis; }
+.crumb-fridge:hover { background: rgba(24,24,23,.06); }
 .tabs { display: flex; padding: 3px; border-radius: 10px; gap: 2px; }
 .tab { padding: 5px 12px; border-radius: 7px; color: var(--muted-on-well); text-decoration: none; font-weight: 500; }
 .tab.on { background: var(--key); box-shadow: var(--key-shadow); color: var(--text); }
@@ -131,9 +133,9 @@ h1, h2, p { margin: 0; }
 }
 .tree-row:hover { background: rgba(24,24,23,.04); }
 .tree-row .tr-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-row .count, .day-line .count { font: 400 12px var(--mono); color: var(--muted); flex: none; }
-.tree-row.selected, .day-row.selected { background: var(--sel-row); }
-.tree-row.selected:hover, .day-row.selected:hover { background: rgba(244,81,30,.11); }
+.tree-row .count, .day .count { font: 400 12px var(--mono); color: var(--muted); flex: none; }
+.tree-row.selected, .day.selected { background: var(--sel-row); }
+.tree-row.selected:hover, .day.selected:hover { background: rgba(244,81,30,.11); }
 .tree-row.selected .tr-name { font-weight: 500; }
 .tree-row.selected .count { color: var(--text); }
 .places { display: flex; flex-direction: column; gap: 2px; margin-top: -6px; }
@@ -185,29 +187,46 @@ h1, h2, p { margin: 0; }
 .root-pop .add-row { display: none; }
 .root-pop .add-panel { margin: 4px 0 0; box-shadow: none; background: transparent; padding: 6px; }
 
+/* polish-09 F1: the fridge card, lighter than the root card, and its menu */
+.cards { display: flex; flex-direction: column; gap: 6px; }
+.fridge-card { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; border-radius: 9px; background: #F1F1EE; box-shadow: 0 0 0 .5px rgba(24,24,23,.12); cursor: pointer; }
+.fridge-card[hidden] { display: none; }
+.fridge-card:hover { background: #F5F5F2; }
+.fridge-card.open { box-shadow: 0 0 0 1.5px var(--accent); outline: none; }
+.fc-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 20px; font-weight: 500; }
+.fc-count { flex: 1 0 auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.fr-ic { display: inline-flex; align-items: center; justify-content: center; width: 16px; flex: none; }
+.fr-dots { gap: 2px; }
+.fr-dots i { width: 6px; height: 6px; border-radius: 50%; }
+.fridge-pop {
+  position: absolute; z-index: 60; display: flex; flex-direction: column; width: max-content; max-width: min(360px, calc(100vw - 40px)); padding: 4px; border-radius: 10px;
+  background: var(--card); box-shadow: 0 0 0 .5px rgba(24,24,23,.14), 0 8px 24px -8px rgba(24,24,23,.28), 0 2px 4px rgba(24,24,23,.06);
+}
+.fp-field { display: flex; align-items: center; gap: 8px; flex: none; height: 32px; margin-bottom: 4px; padding: 0 10px; border-radius: 7px; background: var(--well); box-shadow: var(--well-shadow); color: var(--muted); }
+.fp-input { flex: 1; min-width: 0; width: 0; border: 0; padding: 0; background: transparent; font: 400 13px var(--font); color: var(--text); outline: none; }
+.fp-input::placeholder { color: var(--muted-on-well); opacity: .7; }
+.fp-list { overflow: auto; min-height: 0; outline: none; }
+.fp-opt { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 8px 0 10px; border-radius: 7px; cursor: pointer; }
+.fp-opt .fc-name { flex: 1 1 auto; font-weight: 400; }
+.fp-opt[aria-selected="true"] .fc-name { font-weight: 500; }
+.fp-opt .count { font-size: 12px; flex: none; margin-left: 8px; }
+.fp-opt:hover, .fp-opt.at { background: rgba(24,24,23,.05); }
+.fp-line { height: 1px; margin: 4px 8px; background: var(--hairline); }
+.fp-match { flex: none; margin: 0; padding: 6px 10px 4px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.fp-match[hidden] { display: none; }
+
 /* L3: the days list */
 .days-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 10px; margin-bottom: -10px; }
 .days-head[hidden] { display: none; }
 .key.goto { height: 26px; padding: 0 8px; gap: 6px; border-radius: 7px; font-size: 12px; font-weight: 500;
   background: var(--card); box-shadow: 0 0 0 .5px rgba(24,24,23,.14), 0 1px 1px rgba(24,24,23,.06), inset 0 1px 0 #fff; }
 .key.goto.pressed { background: var(--well); box-shadow: var(--well-shadow); }
-.days-tree { display: flex; flex-direction: column; gap: 2px; }
-.day { outline: none; border-radius: 8px; }
-.day:focus-visible > .day-row, .fr:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); outline: none; }
-.day-row { position: relative; display: flex; flex-direction: column; gap: 3px; padding: 6px 10px; border-radius: 8px; cursor: pointer; }
-.day-row:hover { background: rgba(24,24,23,.04); }
-.day-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.day-line .chev { width: 14px; justify-content: center; border-radius: 4px; }
-.day-line .chev:hover { color: var(--text); background: rgba(24,24,23,.06); }
+.day-list { display: flex; flex-direction: column; gap: 2px; }
+.day { position: relative; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; cursor: pointer; outline: none; }      /* flat (polish-09 F3) */
+.day:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.day:hover { background: rgba(24,24,23,.04); }
 .day-name { font-size: 14px; line-height: 20px; font-weight: 500; white-space: nowrap; }
 .day-date { font-size: 11px; color: var(--muted); white-space: nowrap; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.strip { display: flex; align-items: flex-end; height: 12px; padding-left: 22px; }
-.strip .hb { display: flex; align-items: flex-end; width: 3px; height: 12px; flex: none; }
-.strip .hb i { display: block; width: 2px; border-radius: 1px; background: #8E8E88; }
-.strip .hb:hover i { background: var(--text); }
-.fridges { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 2px 17px; padding-left: 8px; border-left: 1px solid var(--unwritten); }
-.fr { min-height: 32px; cursor: pointer; outline: none; }
-.fr-ic { display: inline-flex; flex: none; }
 .earlier { display: block; width: 100%; margin-top: 4px; padding: 4px 10px; border: 0; border-radius: 7px; background: transparent; text-align: left; font-size: 12px; color: var(--muted); }
 .earlier:hover { color: var(--text); background: rgba(24,24,23,.04); }
 
@@ -304,6 +323,14 @@ h1, h2, p { margin: 0; }
 .sort-name { flex: 1; }
 .sort-hint { font-size: 12px; color: var(--muted); font-weight: 400; }
 .sort-opt.on .sort-hint { color: var(--muted-on-well); }
+/* polish-09 H1: the Hours bar */
+.hours { display: flex; align-items: center; gap: 10px; flex: none; min-width: 0; padding: 0 18px 10px; }
+.hours[hidden] { display: none; }
+.hours-label { font-size: 12px; line-height: 16px; color: var(--muted); }
+.hours .track { flex: 0 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.hours .track::-webkit-scrollbar { display: none; }
+.hkey { flex: none; height: 26px; padding: 0 9px; font-size: 12px; font-weight: 400; }
+.hkey .count { font-size: 10.5px; color: #9A9A95; }
 .center-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 14px 14px; position: relative; }
 .vspace { position: relative; }
 .blk { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
@@ -324,6 +351,15 @@ h1, h2, p { margin: 0; }
 .rfr { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font: 400 12px/16px var(--font); letter-spacing: 0; color: var(--muted); }
 .rfr i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .rfr span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* polish-09 F4: nothing on the chosen fridge */
+.none { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 20px; border-radius: 12px; background: var(--card); box-shadow: var(--raised); text-align: center; font-size: 13px; color: var(--muted); }
+.none p { margin: 0; }
+.none .none-what { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.none .key { max-width: 100%; }
+.none-to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.none .none-all { font-size: 12px; }
+.link { border: 0; padding: 0; background: transparent; font: inherit; color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.link:hover { color: var(--text); }
 .empty { padding: 28px; border-radius: 12px; text-align: center; color: var(--muted); }
 
 /* root states in the center (polish-02 R6) */

@@ -2,10 +2,10 @@
 
 import { getJSON, postJSON } from './api.js';
 import { Center } from './center.js';
-import { esc } from './format.js';
+import { esc, setFridgeColours } from './format.js';
 import { Inspector } from './inspector.js';
 import { Left } from './left.js';
-import { hourOf } from './model.js';
+import { fridgeList, hourOf, scopeDays } from './model.js';
 import { ThumbStore } from './thumbs.js';
 
 const POLL_MS = 3000;
@@ -61,6 +61,29 @@ const app = {
     return this.roots[0]?.id ?? null;
   },
 
+  // The fridge the page is scoped to (polish-09), null for All fridges: a choice, so it is kept for this root. A day
+  // without runs on it gives way to its newest day, and a selected run of another fridge is let go.
+  setFridge(fridge) {
+    this.autoFridge = false;
+    const days = scopeDays(this.index.days, fridge), s = this.s, changes = { fridge };
+    if (!['all', 'starred'].includes(s.day) && !this.autoDay && days.length && !days.some(d => d.day === s.day)) changes.day = days[0].day;
+    if (fridge && this.byPath.get(s.sel)?.fridge !== fridge) changes.sel = null;
+    this.set(changes);
+    this.keepFridge();
+  },
+  keepFridge() { postJSON('/api/fridge', { root: this.root, fridge: this.s.fridge }).catch(() => {}); },
+  // Without a fridge or a day in the URL: the one kept for this root, else (a first visit) the one with the newest run,
+  // which settles once the first scan is done.
+  resolveFridge() {
+    if (!this.autoFridge || !this.runs.length) return;
+    const saved = this.index.fridge, done = this.index.state !== 'scanning', list = fridgeList(this.runs);
+    const known = saved && (saved.chosen === null || !done || list.some(f => f.fridge === saved.chosen));
+    this.s.fridge = known ? saved.chosen : list[0].fridge;
+    if (!done) return;
+    this.autoFridge = false;
+    if (!known) this.keepFridge();
+  },
+
   set(changes) {
     if ('day' in changes) this.autoDay = false;
     const scope = SCOPE_KEYS.some(k => k in changes && changes[k] !== this.s[k]);
@@ -99,6 +122,7 @@ const app = {
   },
   async switchRoot(id, force = false) {
     if (id === this.root && !force) return;
+    this.autoFridge = true;
     this.root = id; this.s = { day: null, fridge: null, type: null, status: null, sel: null, sort: this.s.sort, open: new Set() };
     this.thumbs.reset(id);
     this.index = { ...EMPTY }; this.runs = []; this.byPath = new Map(); this.starredList = []; this.starred = new Set();
@@ -106,7 +130,6 @@ const app = {
     await refresh(true);
   },
   openAdd() { left.openAdd(); },
-  scrollToHour(h) { center.scrollToHour(h); },
   // R3: the new root goes at the end and opens; its first scan shows.
   async rootAdded(res) {
     this.roots = res.roots;
@@ -168,7 +191,8 @@ function undoToast(name, res, wasOpen) {
 
 function render() {
   // A day the person didn't pick follows the newest day (it can change while the first scan fills in).
-  if ((!app.s.day || app.autoDay) && app.index.days.length) { app.s.day = app.index.days[0].day; app.autoDay = true; }
+  const days = scopeDays(app.index.days, app.s.fridge);
+  if ((!app.s.day || app.autoDay) && app.index.days.length) { app.s.day = (days[0] || app.index.days[0]).day; app.autoDay = true; }
   // A selected run that isn't there is dropped, but only once the root is fully listed: during the first scan
   // (or before the first index) it may simply not be found yet.
   const listed = app.index.state && app.index.state !== 'scanning';
@@ -181,8 +205,9 @@ function render() {
   restoreFocus(inspector.el);
   const s = app.s;
   const where = s.day === 'starred' ? 'Starred' : s.day === 'all' ? 'All days' : esc(s.day || '');
-  $('#crumbs').innerHTML = !app.root || !s.day ? '<span>Data</span>' : `<span>Data</span><span class="sep">/</span><span class="mono">${where}</span>` +
-    (s.day && s.day !== 'all' && s.day !== 'starred' ? `<span class="sep">/</span><span>${s.fridge ? esc(s.fridge) : 'all fridges'}</span>` : '');
+  const crumbs = !app.root || !s.day ? '<span>Data</span>' : `<span>Data</span><span class="sep">/</span><span class="mono">${where}</span>` +
+    `<span class="sep">/</span><button type="button" class="crumb-fridge" data-fid="crumb-fridge" title="${s.fridge ? esc(s.fridge) : 'All fridges'}" aria-haspopup="listbox">${s.fridge ? esc(s.fridge) : 'all fridges'}</button>`;
+  if ($('#crumbs')._html !== crumbs) { $('#crumbs').innerHTML = crumbs; $('#crumbs')._html = crumbs; restoreFocus($('#crumbs')); }
   $('#tab-plot').href = lastPlot() || (s.sel ? `/plot?root=${app.root}&run=${encodeURIComponent(s.sel)}` : '/plot');
 }
 
@@ -215,7 +240,9 @@ async function refresh(full = false) {
   if (asked !== app.root) return;
   if (data.unchanged) { if (changed) render(); return; }
   app.index = data;
+  setFridgeColours(data.colours);
   app.runs = data.runs;
+  app.resolveFridge();
   app.byPath = new Map(data.runs.map(r => [r.path, r]));
   app.thumbs.expireRunning(app.byPath);
   app.starredList = await getJSON(`/api/stars?root=${encodeURIComponent(app.root)}`);
@@ -225,6 +252,7 @@ async function refresh(full = false) {
 
 // ── events ───────────────────────────────────────────────────────────
 
+$('#crumbs').addEventListener('click', e => { if (e.target.closest('.crumb-fridge')) left.openFridges(); });
 $('#center').addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
@@ -233,6 +261,7 @@ $('#center').addEventListener('click', e => {
   else if (act === 'series') app.toggleSeries(b.dataset.series);
   else if (act === 'star') app.toggleStar(b.dataset.path);
   else if (act === 'unstar') app.toggleStar(b.dataset.path, false);
+  else if (act === 'fridge') app.setFridge(b.dataset.fridge || null);
   else if (act === 'add-root') app.openAdd();
   else if (act === 'forget') app.removeRoot(b.dataset.root);
 });
@@ -261,6 +290,8 @@ window.addEventListener('hashchange', () => {
   if (id !== app.root) { app.switchRoot(id); return; }
   app.autoDay = !h.day;
   Object.assign(app.s, { day: h.day, fridge: h.fridge, type: h.type, status: h.status, sel: h.sel, sort: h.sort, open: h.open });
+  app.autoFridge = !h.day && !h.fridge;
+  app.resolveFridge();
   render();
   center.revealSelected();
 });
@@ -271,6 +302,7 @@ window.addEventListener('hashchange', () => {
   app.roots = await getJSON('/api/roots');
   app.root = app.resolveRoot(fromHash.root);
   app.thumbs.root = app.root;
+  app.autoFridge = !fromHash.day && !fromHash.fridge;      // a link that names a day and no fridge means All fridges
   const top = savedTop();
   await refresh(true);
   if (top) { center.scroller.scrollTop = top; center.paint(); }   // back from Plot: as it was left

@@ -39,7 +39,7 @@ import numpy as np
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
 from .runs import open_run
-from .index import RootIndex
+from .index import NONE, RootIndex
 from .roots import NoAnswer, check, display_names, make_entry, within
 from . import events, plot2d, plotdata, workspace
 from .store import Store
@@ -290,6 +290,13 @@ def create_app(roots: list[str | Path] = (), *, store: Store | None = None, work
         read_only = sum(1 for d in queue.read_only if d.startswith(idx.root + os.sep))
         snap["note"] = (f"{read_only} run folder(s) can't be written: their thumbnails are kept in memory only."
                         if read_only else None)
+        # The colours are settled once every run is listed: the fallbacks go by first appearance.
+        first: dict[str, tuple] = {}
+        for r in () if snap.get("scanning") else snap["runs"]:
+            at = (r["day"], str(r.get("started") or ""), r["path"])
+            first[r["fridge"]] = min(first.get(r["fridge"], at), at)
+        snap["colours"] = store.fridge_colours(idx.root, [f for f in sorted(first, key=first.get) if f != NONE])
+        snap["fridge"] = store.chosen_fridge(idx.root)
         if request.args.get("v") == snap["version"] and not read_only:
             return jsonify({"unchanged": True, "version": snap["version"]})
         return jsonify(snap)
@@ -370,6 +377,15 @@ def create_app(roots: list[str | Path] = (), *, store: Store | None = None, work
             idx = index_for(request.args.get("root", 0))
             entries = store.starred(idx.root)
         return jsonify([e["path"] for e in entries])
+
+    @app.post("/api/fridge")
+    def api_fridge():
+        """Remember the fridge the page shows for a root (null: All fridges)."""
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not isinstance(body.get("fridge"), (str, type(None))):
+            abort(400, "fridge needed")
+        store.choose_fridge(index_for(body.get("root", 0)).root, body.get("fridge") or None)
+        return jsonify({"chosen": body.get("fridge") or None})
 
     @app.post("/api/reveal")
     def api_reveal():

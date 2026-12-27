@@ -43,3 +43,13 @@ Changes
    there are runs in more than one hour. The first dot of the Status filter reads Done. The inspector starts with the
    axes, readouts, start and sample; path, size, write mode and files are under Details, closed at first and then kept
    as you left it. Its icon keys have names under them. Very small and very large round numbers read 1e-6, not 1.00e-6.
+
+7. Browse: the fridge is chosen once, in a card under the data root, and everything follows it: the days, Starred, All
+   days, Go to date, the Show counts, the list and its heading. The menu has All fridges and every fridge, newest run
+   first, with a filter field above 8 fridges. The choice is kept per root and is in the URL (fridge=...); a root
+   opened for the first time shows the fridge with the newest run. A day with no runs on the fridge says so and offers
+   the one that has. Days are a flat list: no fridges inside them, nothing to open or close, and no activity strips.
+   Instead a day with runs in more than one hour has an Hours bar above its list, a key per hour that scrolls to it.
+   With All fridges, rows name the fridge only where the runs under one heading are from several. New file
+   ~/.orchid/databrowser/fridges.json (the choice, and a colour for each fridge that has none of its own). Links made
+   before still work. /api/index no longer sends each day's "hours".

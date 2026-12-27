@@ -1,17 +1,17 @@
 // Left pane (polish-07): the root card and its menu (switch, Add root…, Remove with Undo), Starred and All days,
-// the days list (Today, Yesterday, weekdays, then dates; a 24-hour activity strip under each with runs in more than one hour; a day opens to its
-// fridges), the Go to date popover, and the Show tracks (Type, Status) at the bottom.
+// the fridge card and its menu (polish-09: the fridge everything follows), the days list (Today, Yesterday, weekdays,
+// then dates), the Go to date popover, and the Show tracks (Type, Status) at the bottom.
 //
-// The pane is built once. Each part is redrawn only when its markup changes, so hover, the open menu, the add
-// panel and the days list's scroll survive the 3 s poll. Which days are open is kept per root for the session.
+// The pane is built once. Each part is redrawn only when its markup changes, so hover, the open menus, the add
+// panel and the days list's scroll survive the 3 s poll.
 
 import { AddRoot } from './addroot.js';
 import { esc, fridgeColour, STATUS_LABEL } from './format.js';
 import { icons } from './icons.js';
-import { addDays, counts, dayLabel, earlierText, localToday, monthGrid, scopeRuns, STATUSES, stripBars, thin } from './model.js';
+import { addDays, counts, dayLabel, earlierText, fridgeList, localToday, monthGrid, scopeDays, scopeRuns, scopeStars, STATUSES, thin } from './model.js';
 
 const PAGE = 14;                                 // days drawn at first, and added each time the list reaches its end
-const STRIP_H = 12;                              // the activity strip's tallest bar, px
+const FILTER_FROM = 9;                           // fridges from which their menu has a filter field
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const isDay = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
 const selbar = '<span class="selbar" aria-hidden="true"></span>';
@@ -33,7 +33,7 @@ export class Left {
     el.innerHTML = `
       <div class="lp">
         <div class="lp-top">
-          <div class="rootbox">
+          <div class="cards"><div class="rootbox">
             <button type="button" class="root-card" data-fid="root-card" aria-haspopup="menu" aria-expanded="false" aria-controls="root-menu">
               <span class="rc-tile"></span><span class="rc-text"><span class="rc-name mono"></span><span class="rc-sub"></span></span>
               <span class="rc-chev">${icons.upDown}</span>
@@ -43,23 +43,25 @@ export class Left {
               <div class="add-host"></div>
             </div>
           </div>
+          <div class="fridge-card" role="button" tabindex="0" data-fid="fridge-card" aria-haspopup="listbox" aria-expanded="false" hidden></div></div>
           <div class="places" role="group" aria-label="Places"></div>
           <div class="days-head" hidden>
             <h2 class="label" id="days-label">Days</h2>
             <button type="button" class="key goto" data-act="goto" data-fid="goto" aria-haspopup="dialog" aria-expanded="false">${icons.calendarSmall}Go to date</button>
           </div>
         </div>
-        <div class="lp-days"><div class="days-tree" role="tree" aria-labelledby="days-label"></div><div class="days-more"></div></div>
+        <div class="lp-days"><div class="day-list" role="listbox" aria-labelledby="days-label"></div><div class="days-more"></div></div>
         <div class="lp-show"></div>
       </div>
       <div class="lp-toast" role="status" aria-live="polite" hidden></div>`;
     const q = sel => el.querySelector(sel);
     this.card = q('.root-card'); this.pop = q('.root-pop'); this.list = q('.rm-list');
+    this.fridgeCard = q('.fridge-card'); this.fp = null;
     this.places = q('.places'); this.daysHead = q('.days-head'); this.gotoKey = q('.goto');
-    this.scroll = q('.lp-days'); this.tree = q('.days-tree'); this.more = q('.days-more');
+    this.scroll = q('.lp-days'); this.dayList = q('.day-list'); this.more = q('.days-more');
     this.show = q('.lp-show'); this.toast = q('.lp-toast');
     this.adder = new AddRoot(q('.add-host'), res => app.rootAdded(res), { onToggle: (open, refocus) => this.addToggled(open, refocus) });
-    this.forRoot = undefined; this.openDays = null; this.limit = PAGE; this.gp = null;
+    this.forRoot = undefined; this.limit = PAGE; this.gp = null;
 
     el.addEventListener('click', e => this.click(e));
     el.addEventListener('keydown', e => this.key(e));
@@ -70,69 +72,51 @@ export class Left {
     document.addEventListener('pointerdown', e => {
       if (!this.pop.hidden && !e.target.closest('.rootbox')) this.closeMenu(false);
       if (this.gp && !this.gp.contains(e.target) && !this.gotoKey.contains(e.target)) this.closeGoto(false);
+      if (this.fp && !this.fp.contains(e.target) && !this.fridgeCard.contains(e.target)) this.closeFridges(false);
     });
-    window.addEventListener('resize', () => this.closeGoto(false));
+    window.addEventListener('resize', () => { this.closeGoto(false); this.closeFridges(false); });
   }
-
-  // ── state kept per root for the session ────────────────────────────
 
   syncRoot() {
     const root = this.app.root;
     if (this.forRoot === root) return;
     this.forRoot = root; this.limit = PAGE;
-    let saved = null;
-    try { saved = JSON.parse(sessionStorage.getItem(`orchid.days.${root}`)); } catch { /* none */ }
-    this.openDays = Array.isArray(saved) ? new Set(saved) : null;
-    this.closeGoto(false);
+    this.closeGoto(false); this.closeFridges(false);
   }
 
-  saveOpen() {
-    if (this.openDays) sessionStorage.setItem(`orchid.days.${this.forRoot}`, JSON.stringify([...this.openDays]));
-  }
+  // The days of the fridge in scope.
+  get days() { return scopeDays(this.app.index.days, this.app.s.fridge); }
 
-  setOpen(day, open) {
-    if (!this.openDays) this.openDays = new Set();
-    if (open) this.openDays.add(day); else this.openDays.delete(day);
-    this.saveOpen();
-  }
-
-  hasMore() { return this.app.index.days.length > this.limit; }
+  hasMore() { return this.days.length > this.limit; }
   loadMore() { this.limit += PAGE; this.render(); }
 
   // ── drawing ─────────────────────────────────────────────────────────
 
   render() {
-    const app = this.app, s = app.s, days = app.index.days;
+    const app = this.app, s = app.s, days = this.days;
     this.syncRoot();
-    if (days.length && !this.openDays) {             // first look at this root in this tab: Today open
-      const today = localToday();
-      this.openDays = new Set([days.some(d => d.day === today) ? today : isDay(s.day) ? s.day : days[0].day]);
-      this.saveOpen();
-    }
-    // A fridge chosen elsewhere (a link, Back) shows inside its open day; a day closed by hand stays closed.
-    const chosen = `${s.day}|${s.fridge}`;
-    if (chosen !== this.chosen && isDay(s.day) && s.fridge && !this.openDays?.has(s.day)) this.setOpen(s.day, true);
-    this.chosen = chosen;
     const at = days.findIndex(d => d.day === s.day);
     if (at >= this.limit) this.limit = Math.ceil((at + 1) / PAGE) * PAGE;
 
     this.renderCard();
+    this.renderFridge();
     put(this.list, app.roots.map(r => this.rootItem(r)).join('') +
       `<div class="rm-item rm-add" role="menuitem" tabindex="-1" data-act="add" data-fid="add-root"${this.adder.isOpen ? ' hidden' : ''}>` +
       `${icons.plus}<span class="rm-name">Add root…</span></div>`);
 
-    if (!app.root) { put(this.places, ''); this.daysHead.hidden = true; put(this.tree, ''); put(this.more, ''); put(this.show, ''); return; }
+    if (!app.root) { put(this.places, ''); this.daysHead.hidden = true; put(this.dayList, ''); put(this.more, ''); put(this.show, ''); return; }
     const place = (day, icon, label, n) => {
       const on = s.day === day;
       return `<button type="button" class="tree-row place${on ? ' selected' : ''}" data-act="day" data-day="${day}" data-fid="day:${day}" ` +
         `aria-pressed="${on}">${selbar}${icon}<span class="tr-name">${label}</span><span class="count mono">${thin(n)}</span></button>`;
     };
-    put(this.places, place('starred', icons.star, 'Starred', app.starredList.length) + place('all', icons.calendar, 'All days', app.runs.length));
+    put(this.places, place('starred', icons.star, 'Starred', scopeStars(app.starredList, app.byPath, s.fridge).length)
+      + place('all', icons.calendar, 'All days', scopeRuns(app.runs, { day: 'all', fridge: s.fridge }).length));
 
     // B2: Days and Show only while the open root lists runs (not offline, missing, empty or still at 0).
     const any = app.runs.length > 0;
     this.daysHead.hidden = !any;
-    put(this.tree, any ? this.daysHtml() : '');
+    put(this.dayList, any ? this.daysHtml() : '');
     const later = days.slice(this.limit).map(d => d.day).filter(isDay);
     put(this.more, any && this.hasMore()
       ? `<button type="button" class="earlier" data-act="more" data-fid="more-days">Earlier: ${later.length ? earlierText(later[0], later[later.length - 1]) : '…'} ↓</button>` : '');
@@ -179,34 +163,15 @@ export class Left {
   }
 
   daysHtml() {
-    const app = this.app, s = app.s, today = localToday();
-    const days = app.index.days.slice(0, this.limit);
-    // The one item Tab lands on: the selected day or fridge, else the first day.
+    const s = this.app.s, today = localToday(), days = this.days.slice(0, this.limit);
+    // The one item Tab lands on: the chosen day, else the first.
     const tabDay = days.some(d => d.day === s.day) ? s.day : days[0]?.day;
-    let html = '';
-    for (const d of days) {
-      const { name, date } = dayLabel(d.day, today);
-      const open = !!this.openDays?.has(d.day), sel = s.day === d.day && !s.fridge;
-      // polish-08 L1: a strip only for a day with runs in more than one hour; an empty hour is blank.
-      const hours = d.hours || [], strip = hours.filter(n => n > 0).length > 1;
-      const bars = !strip ? '' : stripBars(hours).map(b => (!b.n ? '<span class="hb"></span>'
-        : `<span class="hb" data-hour="${b.h}" title="${b.tip}"><i style="height:${Math.max(2, Math.round(b.f * STRIP_H))}px"></i></span>`)).join('');
-      const fridges = open ? `<div class="fridges" role="group">${d.fridges.map(f => {
-        const on = s.day === d.day && s.fridge === f.fridge;
-        return `<div class="tree-row fr${on ? ' selected' : ''}" role="treeitem" aria-level="2" aria-selected="${on}" ` +
-          `tabindex="${on ? 0 : -1}" data-act="fridge" data-day="${esc(d.day)}" data-fridge="${esc(f.fridge)}" data-fid="fridge:${esc(d.day)}/${esc(f.fridge)}" ` +
-          `aria-label="${esc(f.fridge)}, ${plural(f.count, 'run')}">${selbar}<span class="fr-ic" style="color:${fridgeColour(f.fridge)}">${icons.fridge}</span>` +
-          `<span class="tr-name">${esc(f.fridge)}</span><span class="count mono">${thin(f.count)}</span></div>`;
-      }).join('')}</div>` : '';
-      const tab = d.day === tabDay && !(s.day === d.day && s.fridge && open);
-      html += `<div class="day${open ? ' open' : ''}" role="treeitem" aria-level="1" aria-expanded="${open}" aria-selected="${sel}" ` +
-        `tabindex="${tab ? 0 : -1}" data-day="${esc(d.day)}" data-fid="day:${esc(d.day)}" aria-label="${esc(name)}${date ? ' ' + date : ''}, ${plural(d.count, 'run')}">` +
-        `<div class="day-row${sel ? ' selected' : ''}" data-act="day" data-day="${esc(d.day)}">${selbar}` +
-        `<span class="day-line"><span class="chev${open ? ' open' : ''}" data-act="toggle" data-day="${esc(d.day)}">${icons.treeChev}</span>` +
-        `<span class="day-name">${esc(name)}</span><span class="day-date mono">${esc(date)}</span><span class="count mono">${thin(d.count)}</span></span>` +
-        `${strip ? `<span class="strip" data-day="${esc(d.day)}">${bars}</span>` : ''}</div>${fridges}</div>`;
-    }
-    return html;
+    return days.map(d => {
+      const { name, date } = dayLabel(d.day, today), sel = s.day === d.day;
+      return `<div class="day${sel ? ' selected' : ''}" role="option" aria-selected="${sel}" tabindex="${d.day === tabDay ? 0 : -1}" data-act="day" ` +
+        `data-day="${esc(d.day)}" data-fid="day:${esc(d.day)}" aria-label="${esc(name)}${date ? ' ' + date : ''}, ${plural(d.count, 'run')}">${selbar}` +
+        `<span class="day-name">${esc(name)}</span><span class="day-date mono">${esc(date)}</span><span class="count mono">${thin(d.count)}</span></div>`;
+    }).join('');
   }
 
   showHtml() {
@@ -235,11 +200,105 @@ export class Left {
       <div class="track" role="radiogroup" aria-label="Status">${statuses}</div>${note}`;
   }
 
+  // ── the fridge card and its menu (polish-09 F1) ─────────────────────
+
+  // Snowflake and name of a fridge; two dots for All fridges (null).
+  fridgeName(f) {
+    if (f) return `<span class="fr-ic" style="color:${fridgeColour(f)}">${icons.fridge}</span><span class="fc-name">${esc(f)}</span>`;
+    const dots = this.fridges.slice(0, 2).map(x => `<i style="background:${fridgeColour(x.fridge)}"></i>`).join('');
+    return `<span class="fr-ic fr-dots">${dots}</span><span class="fc-name">All fridges</span>`;
+  }
+
+  renderFridge() {
+    const app = this.app, f = app.s.fridge;
+    this.fridges = fridgeList(app.runs);
+    this.fridgeCard.hidden = !app.runs.length;
+    if (this.fridgeCard.hidden) { this.closeFridges(false); return; }
+    const n = plural(f ? this.fridges.find(x => x.fridge === f)?.count || 0 : app.runs.length, 'run');
+    put(this.fridgeCard, `${this.fridgeName(f)}<span class="fc-count mono">${n}</span><span class="rc-chev">${icons.upDown}</span>`);
+    this.fridgeCard.title = f || 'All fridges';
+    this.fridgeCard.setAttribute('aria-label', `Fridge: ${f || 'All fridges'}, ${n}`);
+    if (this.fp) this.drawFridges();
+  }
+
+  // The menu hangs from the page, not the pane, so that long names can make it wider than the pane. The focus stays
+  // on the filter field (or the list without one); `fpAt` is the fridge the keys are on, null for All fridges.
+  openFridges() {
+    if (this.fp || this.fridgeCard.hidden) return;
+    this.closeMenu(false); this.closeGoto(false);
+    const fp = this.fp = document.createElement('div'), r = this.fridgeCard.getBoundingClientRect();
+    fp.className = 'fridge-pop';
+    fp.style.cssText = `left:${r.left + scrollX}px;top:${r.bottom + 6 + scrollY}px;min-width:${r.width}px;max-height:${Math.max(200, innerHeight - r.bottom - 22)}px`;
+    this.fpFilter = this.fridges.length >= FILTER_FROM;
+    fp.innerHTML = (this.fpFilter ? `<div class="fp-field">${icons.search}<input type="text" class="fp-input" role="combobox" aria-expanded="true" aria-controls="fridge-list" aria-label="Filter fridges" placeholder="Filter" autocomplete="off" spellcheck="false"></div>` : '') +
+      '<div class="fp-list" id="fridge-list" role="listbox" aria-label="Fridge" tabindex="-1"></div><p class="fp-match" role="status" hidden></p>';
+    document.body.append(fp);
+    this.fpQuery = ''; this.fpAt = this.app.s.fridge; this.fpTyped = '';
+    fp.addEventListener('click', e => { const o = e.target.closest('.fp-opt'); if (o) this.pickFridge(o.dataset.fridge || null); });
+    fp.addEventListener('keydown', e => this.fridgeKey(e));
+    fp.querySelector('.fp-input')?.addEventListener('input', e => {
+      this.fpQuery = e.target.value.trim().toLowerCase();
+      this.fpAt = this.fpQuery ? this.fpShown()[0]?.fridge ?? null : this.app.s.fridge;      // Enter takes the first match
+      this.drawFridges();
+    });
+    this.fridgeCard.setAttribute('aria-expanded', 'true');
+    this.fridgeCard.classList.add('open');
+    this.drawFridges();
+    fp.style.width = `${Math.ceil(fp.getBoundingClientRect().width)}px`;      // filtering doesn't change the width
+    fp.querySelector(this.fpFilter ? '.fp-input' : '.fp-list').focus({ preventScroll: true });
+  }
+
+  closeFridges(refocus = true) {
+    if (!this.fp) return;
+    this.fp.remove(); this.fp = null;
+    this.fridgeCard.setAttribute('aria-expanded', 'false');
+    this.fridgeCard.classList.remove('open');
+    if (refocus) this.fridgeCard.focus({ preventScroll: true });
+  }
+
+  fpShown() { return this.fridges.filter(f => f.fridge.toLowerCase().includes(this.fpQuery)); }
+
+  drawFridges() {
+    const cur = this.app.s.fridge, shown = this.fpShown(), all = this.fridges.length;
+    const opt = (f, n, i) => `<div class="fp-opt${f === this.fpAt ? ' at' : ''}" role="option" id="fridge-opt-${i}" aria-selected="${f === cur}" data-fridge="${esc(f || '')}" title="${esc(f || 'All fridges')}">` +
+      `${this.fridgeName(f)}<span class="count mono">${thin(n)}</span><span class="rm-tick">${f === cur ? icons.check : ''}</span></div>`;
+    const list = this.fp.querySelector('.fp-list'), match = this.fp.querySelector('.fp-match');
+    put(list, opt(null, this.app.runs.length, 0) + '<div class="fp-line" role="presentation"></div>' + shown.map((f, i) => opt(f.fridge, f.count, i + 1)).join(''));
+    match.hidden = !this.fpQuery;
+    match.textContent = `${shown.length} of ${all} fridges match`;
+    const at = list.querySelector('.at');
+    (this.fpFilter ? this.fp.querySelector('.fp-input') : list).setAttribute('aria-activedescendant', at?.id || '');
+    at?.scrollIntoView({ block: 'nearest' });
+  }
+
+  pickFridge(f) { this.closeFridges(); this.app.setFridge(f); }
+
+  fridgeKey(e) {
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const its = [null, ...this.fpShown().map(f => f.fridge)], i = its.indexOf(this.fpAt);
+    if (e.key === 'Escape') { e.preventDefault(); this.closeFridges(); }
+    else if (e.key === 'Tab') { e.preventDefault(); this.closeFridges(); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (i >= 0) this.pickFridge(this.fpAt); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      this.fpAt = its[(Math.max(i, 0) + (e.key === 'ArrowDown' ? 1 : -1) + its.length) % its.length];
+      this.drawFridges();
+    } else if (!this.fpFilter && e.key.length === 1) {              // typing jumps to a name that starts so
+      e.preventDefault();
+      clearTimeout(this.fpTimer); this.fpTimer = setTimeout(() => { this.fpTyped = ''; }, 800);
+      this.fpTyped += e.key.toLowerCase();
+      const to = [...this.fridges.map(f => f.fridge), null].find(f => (f || 'All fridges').toLowerCase().startsWith(this.fpTyped));
+      if (to !== undefined) { this.fpAt = to; this.drawFridges(); }
+    }
+  }
+
   // ── the root menu (L1) ──────────────────────────────────────────────
 
   get menuOpen() { return !this.pop.hidden; }
 
   openMenu(focus = true) {
+    this.closeFridges(false);
     this.pop.hidden = false;
     this.card.setAttribute('aria-expanded', 'true');
     this.card.classList.add('pressed');
@@ -268,36 +327,23 @@ export class Left {
 
   focusCard() { this.card.focus({ preventScroll: true }); }
 
-  // ── the days tree (L3) ──────────────────────────────────────────────
+  // ── the days (L3; flat, polish-09 F3) ──────────────────────────────────────────────
 
-  treeItems() { return [...this.tree.querySelectorAll('[role="treeitem"]')]; }
+  dayItems() { return [...this.dayList.querySelectorAll('[role="option"]')]; }
 
   focusItem(el) {
     if (!el) return;
-    for (const t of this.treeItems()) t.tabIndex = t === el ? 0 : -1;
+    for (const t of this.dayItems()) t.tabIndex = t === el ? 0 : -1;
     el.focus();
   }
 
-  // A click (or Enter) on a day chooses it and opens it, or closes it when it is open.
-  chooseDay(day) {
-    this.setOpen(day, !this.openDays?.has(day));
-    this.app.set({ day, fridge: null });
-  }
-
-  toggleDay(day, open = !this.openDays?.has(day)) {
-    this.setOpen(day, open);
-    this.render();
-  }
-
-  // Go to a day: draw down to it, open it, select it, and bring it into view.
-  goToDay(day, hour = null) {
-    const i = this.app.index.days.findIndex(d => d.day === day);
-    if (i < 0) return;
+  // Go to a day: draw down to it, choose it, and bring it into view. A day without runs on the chosen fridge isn't in
+  // the list; the center then says so.
+  goToDay(day) {
+    const i = this.days.findIndex(d => d.day === day);
     if (i >= this.limit) this.limit = Math.ceil((i + 1) / PAGE) * PAGE;
-    this.setOpen(day, true);
-    this.app.set({ day, fridge: null });
-    if (hour !== null) this.app.scrollToHour(hour);
-    const item = this.tree.querySelector(`.day[data-day="${CSS.escape(day)}"]`);
+    this.app.set({ day });
+    const item = this.dayList.querySelector(`.day[data-day="${CSS.escape(day)}"]`);
     item?.scrollIntoView({ block: 'nearest' });
     return item;
   }
@@ -347,19 +393,21 @@ export class Left {
 
   drawGoto() {
     const app = this.app, month = this.gpMonth, today = localToday();
+    // Every day with runs can be picked; only the ones with runs on the chosen fridge are shaded (polish-09 F2, F4).
     const runs = new Map(app.index.days.filter(d => isDay(d.day)).map(d => [d.day, d.count]));
+    const mine = new Map(this.days.map(d => [d.day, d.count])), f = app.s.fridge;
     const all = [...runs.keys()].sort();
     const first = all[0].slice(0, 7), last = all[all.length - 1].slice(0, 7);
     const cells = monthGrid(month);
-    const max = Math.max(0, ...cells.filter(c => c.inMonth).map(c => runs.get(c.day) || 0));
+    const max = Math.max(0, ...cells.filter(c => c.inMonth).map(c => mine.get(c.day) || 0));
     const [y, m] = month.split('-').map(Number);
     let grid = '';
     for (const c of cells) {
       if (!c.inMonth) { grid += '<span class="gp-blank"></span>'; continue; }
-      const n = runs.get(c.day) || 0, a = n && max ? 0.12 + 0.88 * n / max : 0;
+      const total = runs.get(c.day) || 0, n = mine.get(c.day) || 0, a = n && max ? 0.12 + 0.88 * n / max : 0;
       const cls = `gp-day${c.day === app.s.day ? ' chosen' : ''}${c.day === today ? ' today' : ''}`;
-      const tip = `${c.day} · ${n ? plural(n, 'run') : 'no runs'}`;
-      grid += `<button type="button" class="${cls}" data-day="${c.day}" title="${tip}" aria-label="${tip}"${n ? '' : ' disabled'}` +
+      const tip = `${c.day} · ${n ? plural(n, 'run') : total ? `no ${esc(f)} runs, ${thin(total)} on other fridges` : 'no runs'}`;
+      grid += `<button type="button" class="${cls}" data-day="${c.day}" title="${tip}" aria-label="${tip}"${total ? '' : ' disabled'}` +
         `${a ? ` style="background:rgba(201,201,195,${a.toFixed(3)})"` : ''}>${+c.day.slice(8)}</button>`;
     }
     const focused = document.activeElement?.closest?.('.goto-pop') ? document.activeElement.dataset.day || document.activeElement.dataset.m : null;
@@ -388,6 +436,7 @@ export class Left {
     this.closeGoto(false);
     const item = this.goToDay(day);
     if (item) { this.focusItem(item); item.scrollIntoView({ block: 'nearest' }); }
+    else this.gotoKey.focus({ preventScroll: true });
   }
 
   gotoKeyDown(e) {
@@ -421,8 +470,7 @@ export class Left {
   click(e) {
     const app = this.app;
     if (e.target.closest('.root-card')) { this.menuOpen ? this.closeMenu() : this.openMenu(); return; }
-    const bar = e.target.closest('.hb[data-hour]');
-    if (bar) { this.goToDay(bar.closest('.strip').dataset.day, +bar.dataset.hour); return; }
+    if (e.target.closest('.fridge-card')) { this.fp ? this.closeFridges() : this.openFridges(); return; }
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const act = b.dataset.act;
@@ -430,11 +478,7 @@ export class Left {
     else if (act === 'root') { this.closeMenu(); app.switchRoot(b.dataset.root); }
     else if (act === 'add') this.adder.open();
     else if (act === 'goto') { this.gp ? this.closeGoto() : this.openGoto(); }
-    else if (act === 'toggle') this.toggleDay(b.dataset.day);
-    else if (act === 'day') {
-      if (b.closest('.day')) this.chooseDay(b.dataset.day);
-      else app.set({ day: b.dataset.day, fridge: null });
-    } else if (act === 'fridge') app.set({ day: b.dataset.day, fridge: b.dataset.fridge });
+    else if (act === 'day') app.set({ day: b.dataset.day });
     else if (act === 'more') this.loadMore();
     else if (act === 'type' || act === 'status') app.set({ [act]: b.dataset.value === 'all' ? null : b.dataset.value });
   }
@@ -443,8 +487,9 @@ export class Left {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target;
     if (t === this.card && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); this.openMenu(); return; }
+    if (t === this.fridgeCard && ['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); e.stopPropagation(); this.openFridges(); return; }
     if (t.closest?.('.root-pop')) { this.menuKey(e); return; }
-    if (t.getAttribute?.('role') === 'treeitem') { this.treeKey(e, t); return; }
+    if (t.getAttribute?.('role') === 'option') { this.dayKey(e, t); return; }
     if (t.classList?.contains('tseg')) this.trackKey(e, t);
   }
 
@@ -470,30 +515,20 @@ export class Left {
     }
   }
 
-  // role="tree": ↑/↓ move, → opens (then goes to the first fridge), ← closes (or goes to the day), Enter selects.
-  treeKey(e, t) {
-    const its = this.treeItems(), i = its.indexOf(t), isDayItem = t.classList.contains('day');
-    const day = t.dataset.day;
+  // role="listbox": ↑/↓ move, Enter chooses.
+  dayKey(e, t) {
+    const its = this.dayItems(), i = its.indexOf(t);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (e.key === 'ArrowDown' && i === its.length - 1 && this.hasMore()) {
         this.loadMore();
-        this.focusItem(this.treeItems()[i + 1]);
+        this.focusItem(this.dayItems()[i + 1]);
       } else this.focusItem(its[Math.max(0, Math.min(its.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]);
     } else if (e.key === 'Home' || e.key === 'End') {
       e.preventDefault(); this.focusItem(its[e.key === 'Home' ? 0 : its.length - 1]);
-    } else if (e.key === 'ArrowRight' && isDayItem) {
-      e.preventDefault();
-      if (!this.openDays?.has(day)) { this.toggleDay(day, true); this.focusItem(this.tree.querySelector(`.day[data-day="${CSS.escape(day)}"]`)); }
-      else this.focusItem(t.querySelector('.fr'));
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      if (!isDayItem) this.focusItem(t.closest('.day'));
-      else if (this.openDays?.has(day)) { this.toggleDay(day, false); this.focusItem(this.tree.querySelector(`.day[data-day="${CSS.escape(day)}"]`)); }
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault(); e.stopPropagation();
-      if (isDayItem) this.chooseDay(day);
-      else this.app.set({ day, fridge: t.dataset.fridge });
+      this.app.set({ day: t.dataset.day });
     }
   }
 

@@ -37,18 +37,10 @@ export function hourOf(run) {
   return m && +m[1] < 24 ? +m[1] : null;
 }
 
-// Runs per start hour, 24 entries (the activity strip's data; the server sends the same as `day.hours`).
-export function perHour(runs) {
-  const out = new Array(24).fill(0);
-  for (const r of runs) { const h = hourOf(r); if (h !== null) out[h]++; }
-  return out;
-}
-
-// The strip's bars: height as a fraction of the day's busiest hour, and the tooltip.
-export function stripBars(hours) {
-  const max = Math.max(0, ...hours);
+// An hour's name for people: `14:00–15:00`.
+export function hourSpan(h) {
   const p = n => String(n).padStart(2, '0');
-  return hours.map((n, h) => ({ h, n, f: max ? n / max : 0, tip: `${p(h)}:00–${p((h + 1) % 24)}:00 · ${n} run${n === 1 ? '' : 's'}` }));
+  return `${p(h)}:00–${p((h + 1) % 24)}:00`;
 }
 
 // The "Earlier" row: `2026-12-02 … 11-02` (the later end in full, the other without the year when it's the same).
@@ -63,10 +55,33 @@ export function monthGrid(month) {
   return Array.from({ length: 42 }, (_, i) => { const day = addDays(start, i); return { day, inMonth: day.startsWith(month) }; });
 }
 
+// ── the fridge as scope (polish-09) ──────────────────────────────────
+
+// The root's fridges, by their newest run, newest first: {fridge, count}.
+export function fridgeList(runs) {
+  const by = new Map();
+  for (const r of runs) {
+    const at = Date.parse(r.started || '') || Date.parse(r.day) || 0, f = by.get(r.fridge);
+    if (f) { f.count++; f.at = Math.max(f.at, at); } else by.set(r.fridge, { fridge: r.fridge, count: 1, at });
+  }
+  return [...by.values()].sort((a, b) => b.at - a.at || a.fridge.localeCompare(b.fridge));
+}
+
+// The days that have runs on the fridge, with its counts; every day for All fridges (null).
+export function scopeDays(days, fridge) {
+  if (!fridge) return days;
+  return days.map(d => ({ ...d, count: d.fridges.find(f => f.fridge === fridge)?.count || 0 })).filter(d => d.count);
+}
+
+// Starred paths of the fridge; one whose run is gone goes by its folder (<date>/<fridge>/<run>).
+export function scopeStars(paths, byPath, fridge) {
+  return fridge ? paths.filter(p => (byPath.get(p)?.fridge ?? p.split('/').at(-2)) === fridge) : paths;
+}
+
+// The runs of the chosen place (a day, Starred, All days) and fridge.
 export function scopeRuns(runs, s, starred) {
-  if (s.day === 'starred') return runs.filter(r => starred.has(r.path));
-  if (s.day === 'all') return runs;
-  return runs.filter(r => r.day === s.day && (!s.fridge || r.fridge === s.fridge));
+  return runs.filter(r => (!s.fridge || r.fridge === s.fridge)
+    && (s.day === 'all' || (s.day === 'starred' ? starred.has(r.path) : r.day === s.day)));
 }
 
 const byType = (r, t) => !t || t === 'all' || r.kind === t;
@@ -105,11 +120,11 @@ function sortKey(sort, hourly = false) {
   return (a, b) => (b.number ?? 0) - (a.number ?? 0) || b.id.localeCompare(a.id);     // run ID, newest first
 }
 
-// L5: is the scope one day (all its fridges, or one fridge)? Then its runs are grouped by start hour.
+// L5: is the scope one day? Then its runs are grouped by start hour.
 export const byHour = s => !!s.day && s.day !== 'all' && s.day !== 'starred';
 
 // Sections: one per start hour for one day (newest hour first; oldest first with the Oldest first sort; runs
-// without a start time last), else one per <date>/<fridge>, newest day first.
+// without a start time last), else one per <date>/<fridge>, newest day first; per <date> with a fridge chosen.
 export function sections(runs, s) {
   if (byHour(s)) {
     const groups = new Map();
@@ -120,17 +135,16 @@ export function sections(runs, s) {
     }
     const up = s.sort === 'oldest';
     return [...groups.values()].sort((a, b) => (a.hour === null) - (b.hour === null) || (up ? a.hour - b.hour : b.hour - a.hour))
-      .map(g => ({ ...g, multiDay: false, samples: [] }));
+      .map(g => ({ ...g, samples: [] }));
   }
   const groups = new Map();
   for (const r of runs) {
-    const key = `${r.day}/${r.fridge}`;
-    if (!groups.has(key)) groups.set(key, { key, day: r.day, fridge: r.fridge, runs: [] });
+    const key = s.fridge ? r.day : `${r.day}/${r.fridge}`;
+    if (!groups.has(key)) groups.set(key, { key, day: r.day, fridge: s.fridge ? null : r.fridge, runs: [] });
     groups.get(key).runs.push(r);
   }
-  const multiDay = s.day === 'all' || s.day === 'starred';
-  return [...groups.values()].sort((a, b) => (multiDay ? b.day.localeCompare(a.day) : 0) || a.fridge.localeCompare(b.fridge))
-    .map(g => ({ ...g, multiDay, samples: [...new Set(g.runs.map(r => r.sample).filter(Boolean))] }));
+  return [...groups.values()].sort((a, b) => b.day.localeCompare(a.day) || (a.fridge || '').localeCompare(b.fridge || ''))
+    .map(g => ({ ...g, samples: [...new Set(g.runs.map(r => r.sample).filter(Boolean))] }));
 }
 
 // A run's fold: its series, and in an hour section also the hour (polish-07 L5: a fold never spans two hours).

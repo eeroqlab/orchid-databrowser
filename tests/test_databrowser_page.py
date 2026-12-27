@@ -299,19 +299,6 @@ class TestBrowseModel:
         assert got == [{"name": "Yesterday", "date": "Thu 12-31"}, {"name": "Monday", "date": "12-28"},
                        "2026-12-16", "6 214", "312", "1 234 567"]
 
-    def test_activity_strip_counts_runs_per_start_hour(self, server, chrome):
-        got = model_eval(server, chrome, """
-          const runs = ['09:05', '09:59', '14:00', '14:00', '14:01', '23:30'].map((hm, i) => ({started: `2026-12-16T${hm}:00-06:00`}))
-            .concat([{started: null}, {started: '2026-12-16T00:10:00+01:00'}]);
-          const hours = m.perHour(runs), bars = m.stripBars(hours);
-          return {hours, f: bars.map(b => b.f), tips: [bars[14].tip, bars[9].tip, bars[0].tip, bars[23].tip, bars[5].tip],
-                  empty: m.stripBars(new Array(24).fill(0)).every(b => b.f === 0)};""")
-        assert got["hours"] == [1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-        assert got["f"][14] == 1 and abs(got["f"][9] - 2 / 3) < 1e-9 and got["f"][1] == 0     # ÷ the busiest hour
-        assert got["tips"] == ["14:00–15:00 · 3 runs", "09:00–10:00 · 2 runs", "00:00–01:00 · 1 run",
-                               "23:00–00:00 · 1 run", "05:00–06:00 · 0 runs"]
-        assert got["empty"] is True
-
     def test_one_day_groups_by_hour_and_a_fold_never_crosses_an_hour(self, server, chrome):
         runs = [R(f"2026-12-16/a/{i:04d}", f"2026-12-16T{hm}:00-06:00", series="S") for i, hm in
                 enumerate(["09:58", "09:59", "10:00", "10:01", "10:02"], 1)]
@@ -356,68 +343,49 @@ def browse_url(b, **h):
     return f"{b['base']}/#" + urllib.parse.urlencode({"root": b["rid"], **h})
 
 
-PANE = "document.querySelector('.days-tree .day') && window.__browse?.runs.length ? true : null"
+PANE = "document.querySelector('.day-list .day') && window.__browse?.runs.length ? true : null"
 
 
 class TestLeftPane:
-    def test_the_pane_reads_card_places_days_then_show(self, browse, chrome):
-        got = asyncio.run(_flow(chrome, [("go", browse_url(browse)), ("until", PANE), ("until", """(() => {
+    def test_the_pane_reads_cards_places_days_then_show(self, browse, chrome):
+        got = asyncio.run(_flow(chrome, [("go", browse_url(browse, day=browse["today"])), ("until", PANE), ("until", """(() => {
           const lp = document.querySelector('#left'), text = lp.innerText;
-          const order = ['.root-card', '.places', '.days-head', '.days-tree', '.lp-show'].map(s => lp.querySelector(s).getBoundingClientRect().top);
-          const today = document.querySelector('.days-tree .day');
+          const order = ['.root-card', '.fridge-card', '.places', '.days-head', '.day-list', '.lp-show'].map(s => lp.querySelector(s).getBoundingClientRect().top);
+          const today = document.querySelector('.day-list .day');
           return {order, text: [text.includes('Data root'), text.includes('Quick access')],
                   card: document.querySelector('.root-card').innerText, places: [...document.querySelectorAll('.place')].map(p => p.innerText.replace(/\\s+/g, ' ')),
-                  today: today.getAttribute('aria-expanded'), names: [...document.querySelectorAll('.day-name')].slice(0, 3).map(e => e.textContent),
-                  shown: document.querySelectorAll('.days-tree .day').length, earlier: document.querySelector('.earlier')?.textContent,
-                  fridges: [...today.querySelectorAll('.fr .tr-name')].map(e => e.textContent),
+                  today: [today.getAttribute('role'), today.hasAttribute('aria-expanded'), today.offsetHeight, lp.querySelectorAll('.chev, .strip').length], names: [...document.querySelectorAll('.day-name')].slice(0, 3).map(e => e.textContent),
+                  shown: document.querySelectorAll('.day-list .day').length, earlier: document.querySelector('.earlier')?.textContent,
                   tracks: [...document.querySelectorAll('.track')].map(t => [t.getAttribute('role'), [...t.querySelectorAll('.tseg')].map(s => s.getAttribute('aria-label'))])};
         })()""")]))
         assert got["order"] == sorted(got["order"]) and got["text"] == [False, False]
         name, sub = got["card"].split("\n")
         assert name.endswith("/lab") and sub == "local · 2 roots"
         assert got["places"] == ["Starred 0", "All days 48"]
-        assert got["today"] == "true" and got["names"] == ["Today", "Yesterday", got["names"][2]] and got["fridges"] == ["a", "b"]
+        assert got["today"] == ["option", False, 34, 0] and got["names"] == ["Today", "Yesterday", got["names"][2]]
         assert got["shown"] == 14 and got["earlier"].startswith("Earlier: ") and got["earlier"].endswith(" ↓")
         assert got["tracks"][0] == ["radiogroup", ["All types, 8 runs", "Sweep, 8 runs", "Monitor, 0 runs"]]
         assert got["tracks"][1] == ["radiogroup", ["All statuses, 8 runs", "Done 6", "Stopped 1", "Error 1"]]
 
-    def test_the_strip_matches_the_start_hours_and_a_bar_scrolls_to_its_hour(self, browse, chrome):
-        got = asyncio.run(_flow(chrome, [
-            ("go", browse_url(browse)), ("until", PANE),
-            ("run", "window.__strip = [...document.querySelectorAll('.days-tree .day')[0].querySelectorAll('.hb')].map(b => "
-                    "[b.dataset.hour ?? null, b.firstElementChild?.offsetHeight ?? 0, b.title])"),
-            ("run", "document.querySelector('.pane.center').style.height = '300px'"),     # so the list scrolls
-            ("run", "document.querySelectorAll('.days-tree .day')[0].querySelector('.hb[data-hour=\"14\"]').click()"),
-            ("until", """(() => { const sc = document.querySelector('.center-scroll'), pin = document.querySelector('.pin');
-              return sc.scrollTop > 0 && !pin.hidden ? {strip: window.__strip, top: sc.scrollTop, pin: pin.innerText} : null; })()"""),
-        ]))
-        assert len(got["strip"]) == 24
-        assert [i for i, (h, _, _) in enumerate(got["strip"]) if h is not None] == [9, 10, 14, 23]
-        assert {tuple(b) for i, b in enumerate(got["strip"]) if i not in (9, 10, 14, 23)} == {(None, 0, "")}     # empty hours are blank (polish-08 L1)
-        strip = {int(h): (px, tip) for h, px, tip in got["strip"] if h is not None}
-        assert strip[14][0] == 12 and strip[9][0] == strip[10][0] == 8 and strip[23][0] == 4   # ÷ the busiest hour (3)
-        assert strip[14][1] == "14:00–15:00 · 3 runs"
-        assert got["pin"].startswith("14:00")                                      # the 14:00 group is at the top
-
     def test_go_to_date_opens_a_day_five_weeks_back(self, browse, chrome):
         got = asyncio.run(_flow(chrome, [
-            ("go", browse_url(browse)), ("until", PANE),
+            ("go", browse_url(browse, day=browse["today"])), ("until", PANE),
             ("run", "document.querySelector('.goto').click()"), ("until", "document.querySelector('.goto-pop') ? true : null"),
             ("run", f"""(() => {{ const want = '{browse['back35']}'.slice(0, 7);
                for (let i = 0; i < 3 && !document.querySelector('.goto-pop [data-day=\"{browse['back35']}\"]'); i++)
                  document.querySelector('.gp-nav[data-m=\"-1\"]').click();
                document.querySelector('.goto-pop [data-day=\"{browse['back35']}\"]').click(); }})()"""),
-            ("until", f"""(() => {{ const d = document.querySelector('.days-tree .day[data-day="{browse['back35']}"]');
-               return d && !document.querySelector('.goto-pop') ? {{day: __browse.s.day, open: d.getAttribute('aria-expanded'),
+            ("until", f"""(() => {{ const d = document.querySelector('.day-list .day[data-day="{browse['back35']}"]');
+               return d && !document.querySelector('.goto-pop') ? {{day: __browse.s.day,
                  selected: d.getAttribute('aria-selected'), focus: document.activeElement === d, hash: location.hash,
                  none: [...document.querySelectorAll('.gp-day')].length}} : null; }})()"""),
         ]))
-        assert got["day"] == browse["back35"] and got["open"] == "true" and got["selected"] == "true" and got["focus"] is True
+        assert got["day"] == browse["back35"] and got["selected"] == "true" and got["focus"] is True
         assert f"day={browse['back35']}" in got["hash"]
 
     def test_go_to_date_shades_days_by_runs_and_mutes_empty_ones(self, browse, chrome):
         got = asyncio.run(_flow(chrome, [
-            ("go", browse_url(browse)), ("until", PANE),
+            ("go", browse_url(browse, day=browse["today"])), ("until", PANE),
             ("run", "document.querySelector('.goto').click()"),
             ("until", """(() => { const p = document.querySelector('.goto-pop'); if (!p) return null;
                const t = p.querySelector('.gp-day.today'); return {today: t && [t.disabled, t.classList.contains('chosen'), t.title, t.style.background],
@@ -426,16 +394,14 @@ class TestLeftPane:
         assert got["today"] == [False, True, f"{browse['today']} · 8 runs", "rgb(201, 201, 195)"]   # the month's busiest day
         assert got["off"] is True and got["focus"] is True
 
-    def test_keyboard_tree_tracks_and_root_menu(self, browse, chrome):
+    def test_keyboard_days_tracks_and_root_menu(self, browse, chrome, days):
         key = lambda k: f"document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: '{k}', bubbles: true}}))"   # noqa: E731
         got = asyncio.run(_flow(chrome, [
-            ("go", browse_url(browse)), ("until", PANE),
-            ("run", "document.querySelector('.days-tree .day').focus()"),
-            ("run", key("ArrowDown")), ("run", "window.__k = [document.activeElement.dataset.fid]"),
-            ("run", key("Enter")), ("run", "window.__k.push(__browse.s.fridge)"),
-            ("run", key("ArrowLeft")), ("run", "window.__k.push(document.activeElement.dataset.fid)"),
-            ("run", key("ArrowLeft")), ("run", "window.__k.push(document.activeElement.getAttribute('aria-expanded'))"),
-            ("run", key("ArrowRight")), ("run", "window.__k.push(document.activeElement.getAttribute('aria-expanded'))"),
+            ("go", browse_url(browse, day=browse["today"])), ("until", PANE),
+            ("run", "document.querySelector('.day-list .day').focus()"),
+            ("run", key("ArrowDown")), ("run", "window.__k = [document.activeElement.dataset.fid, __browse.s.day]"),
+            ("run", key("Enter")), ("run", "window.__k.push(__browse.s.day)"),
+            ("run", key("ArrowRight")), ("run", key("ArrowLeft")), ("run", "window.__k.push(document.activeElement.dataset.fid)"),
             ("run", "document.querySelector('.tseg[data-fid=\"status:all\"]').focus()"),
             ("run", key("ArrowRight")), ("run", "window.__k.push(__browse.s.status, document.activeElement.dataset.fid)"),
             ("run", key("End")), ("run", "window.__k.push(__browse.s.status)"),
@@ -444,8 +410,8 @@ class TestLeftPane:
             ("run", key("ArrowDown")), ("run", key("Enter")),
             ("until", f"__browse.root === '{browse['other']}' ? window.__k.concat([document.querySelector('.root-pop').hidden]) : null"),
         ]))
-        today = browse["today"]
-        assert got == [f"fridge:{today}/a", "a", f"day:{today}", "false", "true",
+        today, before = browse["today"], days[1]
+        assert got == [f"day:{before}", today, before, f"day:{before}",
                        "completed", "status:completed", "error", "true", True, True]
 
     def test_root_menu_lists_roots_with_a_tick_and_adds_and_removes(self, browse, chrome):
@@ -473,30 +439,15 @@ class TestLeftPane:
             ("until", """(() => { const row = document.querySelector('.row-wrap.selected'); if (!row) return null;
               const mark = el => { const b = el.querySelector(':scope > .selbar'), cs = b && getComputedStyle(b), r = el.getBoundingClientRect(), q = b && b.getBoundingClientRect();
                 return b ? {w: q.width, top: q.top - r.top, bottom: r.bottom - q.bottom, left: q.left - r.left, bg: cs.backgroundColor, radius: cs.borderRadius, display: cs.display} : null; };
-              const fr = document.querySelector('.fr.selected');
+              const fr = document.querySelector('.day.selected');
               return {fridge: mark(fr), frBg: getComputedStyle(fr).backgroundColor, row: mark(row),
                       ring: getComputedStyle(row.querySelector('.lrow')).boxShadow, rowBg: getComputedStyle(row.querySelector('.lrow')).backgroundColor,
-                      selected: document.querySelectorAll('#left .selected').length, dayMarked: !!document.querySelector('.day-row.selected')}; })()"""),
+                      selected: document.querySelectorAll('#left .selected').length}; })()"""),
         ]))
         bar = {"w": 3, "top": 9, "bottom": 9, "left": 0, "bg": "rgb(244, 81, 30)", "radius": "0px 2px 2px 0px", "display": "block"}
         assert got["fridge"] == bar and got["row"] == bar
         assert got["frBg"] == got["rowBg"] == "rgba(244, 81, 30, 0.08)" and got["ring"] == "none"
-        assert got["selected"] == 1 and got["dayMarked"] is False              # one thing selected in the left pane
-
-    def test_a_click_on_a_day_opens_it_and_a_second_closes_it(self, browse, chrome):
-        day = "document.querySelectorAll('.days-tree .day')[1]"
-        state = f"[{day}.dataset.day === __browse.s.day, {day}.getAttribute('aria-expanded'), {day}.querySelectorAll('.fr').length]"
-        got = asyncio.run(_flow(chrome, [
-            ("go", browse_url(browse)), ("until", PANE),
-            ("run", f"window.__k = [{state}]"),
-            ("run", f"{day}.querySelector('.day-row').click()"), ("run", f"window.__k.push({state})"),
-            ("run", f"{day}.querySelector('.day-name').click()"), ("run", f"window.__k.push({state})"),
-            ("run", f"{day}.focus()"),
-            ("run", "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))"),
-            ("until", f"window.__k.concat([{state}])"),
-        ]))
-        # Yesterday: closed; a click chooses and opens it; a second click closes it (still chosen); Enter opens it again
-        assert got == [[False, "false", 0], [True, "true", 1], [True, "false", 0], [True, "true", 1]]
+        assert got["selected"] == 1              # one thing selected in the left pane
 
     def test_the_list_is_one_card_with_hour_headings_as_rows_inside_it(self, browse, chrome):
         # polish-07 follow-up 1: no card per hour; headings are 34 px rows in one card, no gaps, and the pinned copy
@@ -603,13 +554,17 @@ class TestRunLine:
             got = browse_page(browse, chrome, """(n => n.length ? n.filter(e => e.scrollWidth > e.clientWidth).map(e => e.textContent) : null)([...document.querySelectorAll('.rname')])""", width=1210, **h)
             assert got == []
 
-    def test_the_fridge_on_every_row_of_a_mixed_list(self, browse, chrome, days):
-        for h in ({"day": days[0]}, {"day": "all"}):
-            got = browse_page(browse, chrome, ROWS, **h)
-            assert {r["fridge"] for r in got} == {"a", "b"} and None not in [r["fridge"] for r in got]
-            assert len({r["cols"][1][1] for r in got}) == 1                      # the columns still line up
+    def test_the_fridge_on_rows_only_where_one_heading_mixes_fridges(self, browse, chrome, days):
+        got = browse_page(browse, chrome, ROWS, day=days[0])
+        assert [(r["time"][:2], r["fridge"]) for r in got] == [("23", None), ("14", "b"), ("14", "a"), ("10", None), ("09", None)]
+        assert len({r["cols"][1][1] for r in got}) == 1                          # the columns still line up
+        heads = "document.querySelector('.vspace .blk-row') ? [...document.querySelectorAll('.vspace .sec-meta')].map(e => e.textContent) : null"
+        assert browse_page(browse, chrome, heads, day=days[0]) == ["1 run · b", "3 runs", "2 runs · a", "2 runs · a"]     # else the hour says it
         got = browse_page(browse, chrome, ROWS, day=days[0], status="error")
         assert [r["fridge"] for r in got] == ["b"]                                # filtering doesn't move the columns
+        assert {r["fridge"] for r in browse_page(browse, chrome, ROWS, day="all")} == {None}     # sections per day and fridge
+        for h in ({"day": days[0]}, {"day": "all"}):
+            assert {r["fridge"] for r in browse_page(browse, chrome, ROWS, fridge="b", **h)} == {None}
 
     def test_a_fold_keeps_its_range_count_and_times(self, browse, chrome, days):
         got = browse_page(browse, chrome, ROWS, day=days[0], fridge="a")
@@ -648,8 +603,10 @@ class TestHeadings:
         assert browse_page(browse, chrome, HEAD, day=days[0]) == ["Today", "8 runs"]
         assert browse_page(browse, chrome, HEAD, day=days[0], fridge="b") == ["Today", "2 runs · b"]
         assert browse_page(browse, chrome, HEAD, day="all") == ["All days", "48 runs"]
+        assert browse_page(browse, chrome, HEAD, day="all", fridge="b") == ["All days", "2 runs · b"]
+        assert browse_page(browse, chrome, HEAD, day=days[1], fridge="b") == ["Yesterday", "0 runs · b"]
         crumbs = browse_page(browse, chrome, "document.querySelector('#crumbs').innerText || null", day=days[1])
-        assert days[1] in crumbs                                                   # the date is kept there
+        assert crumbs.split() == ["Data", "/", days[1], "/", "all", "fridges"]      # the date is kept there
 
     def test_hour_headings_only_with_more_than_one_hour(self, browse, chrome, days):
         names = "document.querySelector('.vspace .blk-row') ? {names: [...document.querySelectorAll('.vspace .sec-name')].map(e => e.textContent), first: document.querySelector('.blk-row').classList.contains('first'), pin: document.querySelector('.pin').hidden} : null"
@@ -666,20 +623,16 @@ class TestHeadings:
 
 
 class TestLeftPaneSaysLess:
-    def test_a_strip_only_for_a_day_with_runs_in_more_than_one_hour(self, browse, chrome):
-        got = browse_page(browse, chrome, "[...document.querySelectorAll('.days-tree .day')].map(d => d.querySelectorAll('.strip').length)")
-        assert got == [1] + [0] * 13
-
-    def test_the_status_track_names_its_first_dot(self, browse, chrome):
-        got = browse_page(browse, chrome, "[...document.querySelectorAll('.tseg[data-act=status]')].map(b => [b.innerText.replace(/\\s+/g, ' ').trim(), b.getAttribute('aria-label'), b.title])")
+    def test_the_status_track_names_its_first_dot(self, browse, chrome, days):
+        got = browse_page(browse, chrome, "[...document.querySelectorAll('.tseg[data-act=status]')].map(b => [b.innerText.replace(/\\s+/g, ' ').trim(), b.getAttribute('aria-label'), b.title])", day=days[0])
         assert got == [["All", "All statuses, 8 runs", ""], ["Done 6", "Done 6", "Completed 6"], ["1", "Stopped 1", "Stopped 1"], ["1", "Error 1", "Error 1"]]
 
-    def test_busy_counts_fit_the_status_track(self, browse, chrome):
+    def test_busy_counts_fit_the_status_track(self, browse, chrome, days):
         got = browse_page(browse, chrome, "(t => ({fits: t.scrollWidth <= t.clientWidth, segs: [...t.children].every(b => b.scrollWidth <= b.clientWidth)}))(document.querySelectorAll('.track')[1])",
                           "document.querySelectorAll('.tseg[data-act=status] .count').forEach((c, i) => { c.textContent = ['3\u2009794', '211', '54'][i]; })")
         assert got == {"fits": True, "segs": True}
 
-    def test_the_calendar_covers_the_chosen_row(self, browse, chrome):
+    def test_the_calendar_covers_the_chosen_row(self, browse, chrome, days):
         got = browse_page(browse, chrome, """(() => { const p = document.querySelector('.goto-pop'); if (!p) return null;
           const R = e => e.getBoundingClientRect(), list = document.querySelector('.lp-days'), cut = R(list).top + parseFloat(getComputedStyle(list).clipPath.slice(6));
           return [cut >= R(p).top + parseFloat(getComputedStyle(p).borderRadius), cut < R(p).bottom]; })()""", "document.querySelector('.goto').click()")
@@ -725,3 +678,234 @@ class TestInspectorEssentials:
             window.__copied = e.clipboardData.getData('text/plain'); localStorage.removeItem('orchid.details'); done(); }}; go(); }})""", day=days[0], sel=f"{days[0]}/a/0006")
         assert got["text"].endswith("/lab › …/a/0006") and got["line"] and got["fits"]
         assert got["full"].endswith(f"/lab/{days[0]}/a/0006") and got["copied"] == got["full"]
+
+
+# ── Browse polish-09: the fridge as scope, flat days, the Hours bar ───────────────────────────────────────────────
+
+NAMES = ["bluefors-LD400-2 · main lab", "bluefors-XLD1000 · basement", "blueforce test cryostat", "iceox", "bluefors", "adr", "cryo-probe",
+         "kelvinox", "leiden", "triton", "a dilution unit with a name that is much longer than any menu should be"]
+
+
+@pytest.fixture(scope="module")
+def lab(tmp_path_factory):
+    """``open()`` serves two roots with a person's folder of their own. `lab`: 12-18 on `a` (one run in each hour 0–19),
+    `b` 12-18 09:30 ×2, 12-05 on `b` ×2 and `c` ×1, 12-20 on `c` (the newest), a run of no day-and-fridge folder none.
+    `many`: 11 fridges, one run each, the first the newest."""
+    from werkzeug.serving import make_server
+    tmp, servers = tmp_path_factory.mktemp("lab"), []
+    for h in range(20):
+        _run(tmp / "lab", f"2026-12-18/a/{h + 1:04d}", f"p{h}", f"2026-12-18T{h:02d}:10:00-06:00", "error" if h == 3 else "completed")
+    for rel, at in [("2026-12-18/b/0001", "18T09:30"), ("2026-12-18/b/0002", "18T09:40"), ("2026-12-05/b/0001", "05T10:00"),
+                    ("2026-12-05/b/0002", "05T10:30"), ("2026-12-05/c/0001", "05T10:40"), ("2026-12-20/c/0001", "20T08:00")]:
+        _run(tmp / "lab", rel, "q" + rel[-1], f"2026-12-{at}:00-06:00")
+    for k, name in enumerate(NAMES):
+        _run(tmp / "many", f"2026-12-18/{name}/0001", "p", f"2026-12-18T{20 - k:02d}:00:00-06:00")
+
+    def start(home=None):
+        home = home or tmp_path_factory.mktemp("home")
+        srv = make_server("127.0.0.1", 0, create_app([tmp / "lab", tmp / "many"], store=Store(home), workers=0), threaded=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append(srv)
+        base = f"http://127.0.0.1:{srv.server_port}"
+        ids = [r["id"] for r in json.load(urllib.request.urlopen(f"{base}/api/roots"))]
+        return {"base": base, "rid": ids[0], "many": ids[1], "home": home}
+    yield start
+    for srv in servers:
+        srv.shutdown()
+
+
+@pytest.fixture(scope="module")
+def shared(lab):
+    return lab()
+
+
+def key(k):
+    return f"document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{key: '{k}', bubbles: true, cancelable: true}}))"
+
+
+def in_many(b):
+    return {**b, "rid": b["many"]}
+
+
+OPTS = "[...document.querySelectorAll('.fp-opt')].map(o => [o.querySelector('.fc-name').textContent, o.querySelector('.count').textContent, o.getAttribute('aria-selected') === 'true' && !!o.querySelector('.rm-tick svg')])"
+CARD = "(c => [c.querySelector('.fc-name').textContent, c.querySelector('.fc-count').textContent.replace('\u2009', ' ')])(document.querySelector('.fridge-card'))"
+DAYS = "[...document.querySelectorAll('.day')].map(d => [d.dataset.day, +d.querySelector('.count').textContent])"
+OPEN = "document.querySelector('.fridge-card').click()"
+NONE = "(n => n && [...n.querySelectorAll('p, .key')].map(e => e.innerText.trim()))(document.querySelector('.none'))"
+
+
+class TestFridgeCard:
+    def test_the_card_and_its_menu(self, shared, chrome):
+        got = browse_page(shared, chrome, f"""(() => {{ const c = document.querySelector('.fridge-card'), p = document.querySelector('.fridge-pop'); if (!p) return null;
+          const R = e => e.getBoundingClientRect(), root = R(document.querySelector('.root-card')), cs = getComputedStyle(c);
+          return {{card: {CARD}, h: c.offsetHeight, gap: R(c).top - root.bottom, radius: cs.borderRadius, bg: cs.backgroundColor, ring: cs.boxShadow, role: [c.getAttribute('role'), c.getAttribute('aria-haspopup'), c.getAttribute('aria-expanded')],
+                   icon: getComputedStyle(c.querySelector('.fr-ic')).color, opts: {OPTS}, under: R(p).top - R(c).bottom, field: !!p.querySelector('input'), line: p.querySelector('.fp-list').children[1].className}}; }})()""",
+                          OPEN, day="2026-12-18", fridge="b")
+        assert got["card"] == ["b", "4 runs"] and got["h"] == 36 and got["gap"] == 6 and got["radius"] == "9px" and got["bg"] == "rgb(241, 241, 238)"
+        assert got["role"] == ["button", "listbox", "true"] and "rgb(244, 81, 30)" in got["ring"] and got["under"] == 6
+        assert got["opts"] == [["All fridges", "26", False], ["c", "2", False], ["a", "20", False], ["b", "4", True]]       # by newest run
+        assert got["line"] == "fp-line" and got["field"] is False                 # no filter field for 3 fridges
+
+    def test_all_fridges_shows_two_dots(self, shared, chrome):
+        got = browse_page(shared, chrome, f"[...{CARD}, document.querySelectorAll('.fridge-card .fr-dots i').length, !!document.querySelector('.fridge-card svg.fr')]", day="2026-12-18")
+        assert got == ["All fridges", "26 runs", 2, False]
+
+    def test_keys_open_move_choose_and_close(self, shared, chrome):
+        focus = "document.querySelector('.fridge-card').focus()"
+        at = "window.__k.push(document.querySelector('.fp-opt.at .fc-name').textContent)"
+        got = browse_page(shared, chrome, "window.__k.length === 7 ? window.__k : null", "window.__k = []", focus, key("Enter"), at, key("ArrowDown"), at, key("ArrowUp"), key("ArrowUp"), at,
+                          key("b"), at, key("Escape"), "window.__k.push(document.activeElement.className + !!document.querySelector('.fridge-pop'))",
+                          key(" "), key("ArrowDown"), key("Enter"), "window.__k.push(__browse.s.fridge, document.activeElement.classList.contains('fridge-card'))",
+                          day="2026-12-18", fridge="c")
+        assert got == ["c", "a", "All fridges", "b", "fridge-cardfalse", "a", True]
+
+    def test_the_breadcrumb_opens_the_menu(self, shared, chrome):
+        got = browse_page(shared, chrome, "document.querySelector('.fridge-pop') ? document.querySelector('#crumbs').innerText.split(/\\s+/) : null",
+                          "document.querySelector('.crumb-fridge').click()", day="2026-12-18", fridge="b")
+        assert got == ["Data", "/", "2026-12-18", "/", "b"]
+
+    def test_many_fridges_get_a_filter_field(self, shared, chrome):
+        typed = "(i => { i.value = '%s'; i.dispatchEvent(new Event('input', {bubbles: true})); })(document.querySelector('.fp-input'))"
+        match = "(m => m.hidden ? null : m.textContent)(document.querySelector('.fp-match'))"
+        got = browse_page(in_many(shared), chrome, "window.__k.length === 5 ? window.__k : null", OPEN,
+                          f"window.__k = [[document.activeElement.className, document.querySelectorAll('.fp-opt').length, {match}, document.querySelector('.fridge-pop').offsetWidth]]",
+                          typed % "BLUEF", f"window.__k.push([{OPTS}.map(o => o[0]), {match}, document.querySelector('.fridge-pop').offsetWidth])",
+                          typed % "nothing", f"window.__k.push([{OPTS}.map(o => o[0]), {match}])",
+                          typed % "probe", f"window.__k.push({match})", key("Enter"), "window.__k.push(__browse.s.fridge)", day="2026-12-18", fridge="iceox")
+        assert got[0] == ["fp-input", 12, None, 360]
+        assert got[1] == [["All fridges", NAMES[0], NAMES[1], NAMES[2], "bluefors"], "4 of 11 fridges match", 360]
+        assert got[2] == [["All fridges"], "0 of 11 fridges match"] and got[3:] == ["1 of 11 fridges match", "cryo-probe"]
+
+    def test_long_names_are_cut_with_the_whole_name_on_hover(self, shared, chrome):
+        cut = "(n => n.scrollWidth > n.clientWidth && getComputedStyle(n).textOverflow)"
+        got = browse_page(in_many(shared), chrome, f"""document.querySelector('.fridge-pop') ? [{cut}(document.querySelector('.fridge-card .fc-name')), document.querySelector('.fridge-card').title,
+          [...document.querySelectorAll('.fp-opt')].filter(o => {cut}(o.querySelector('.fc-name'))).map(o => o.title)] : null""", OPEN, day="2026-12-18", fridge=NAMES[0])
+        assert got == ["ellipsis", NAMES[0], [NAMES[-1]]]                          # whole in the menu, up to 360 px
+
+
+class TestFridgeScope:
+    LOOK = f"""(() => ({{card: {CARD}, days: {DAYS}, places: [...document.querySelectorAll('.place .count')].map(e => +e.textContent), head: {HEAD},
+      secs: [...document.querySelectorAll('.vspace .sec-head')].map(e => [...e.children].map(c => c.textContent).join(' ')), type: [...document.querySelectorAll('.tseg[data-act=type] .count')].map(e => +e.textContent),
+      status: [...document.querySelectorAll('.tseg[data-act=status] .count')].map(e => +e.textContent)}}))()"""
+
+    def test_days_places_and_tracks_follow_the_fridge(self, lab, chrome):
+        b = lab()
+        for p in ("2026-12-18/a/0001", "2026-12-18/b/0001", "2026-12-05/b/0002", "2026-12-18/b/0099"):          # the last isn't there
+            urllib.request.urlopen(urllib.request.Request(f"{b['base']}/api/stars", json.dumps({"root": b["rid"], "path": p, "on": True}).encode(), {"Content-Type": "application/json"}))
+        got = browse_page(b, chrome, self.LOOK, day="starred", fridge="b")
+        assert got["days"] == [["2026-12-18", 2], ["2026-12-05", 2]] and got["places"] == [3, 4] and got["type"] == [2, 2, 0]
+        assert got["head"] == ["Starred", "2 runs · b"] and got["secs"] == ["2026-12-18 1 run", "2026-12-05 1 run", "missing 1 starred run not found"]
+        got = browse_page(b, chrome, self.LOOK, day="all", fridge="b")
+        assert got["secs"] == ["2026-12-18 2 runs", "2026-12-05 2 runs"] and got["head"] == ["All days", "4 runs · b"]
+        got = browse_page(b, chrome, self.LOOK, day="all")
+        assert got["days"] == [["2026-12-20", 1], ["2026-12-18", 22], ["2026-12-05", 3]] and got["places"] == [4, 26]
+        assert got["secs"][:2] == ["2026-12-20 · c 1 run", "2026-12-18 · a 20 runs"] and got["head"] == ["All days", "26 runs"]
+        got = browse_page(b, chrome, self.LOOK, day="2026-12-18", fridge="a")
+        assert got["type"] == [20, 20, 0] and got["status"] == [19, 0, 1]
+
+    def test_go_to_date_shades_the_fridges_days_only(self, shared, chrome):
+        got = browse_page(shared, chrome, """(() => { const d = n => document.querySelector(`.gp-day[data-day="2026-12-${n}"]`); return d('05') && ['05', '18', '20', '21'].map(n =>
+          [d(n).disabled, !!d(n).style.background, d(n).title]); })()""", "document.querySelector('.goto').click()", day="2026-12-18", fridge="a")
+        assert got == [[False, False, "2026-12-05 · no a runs, 3 on other fridges"], [False, True, "2026-12-18 · 20 runs"],
+                       [False, False, "2026-12-20 · no a runs, 1 on other fridges"], [True, False, "2026-12-21 · no runs"]]
+
+    def test_changing_the_fridge_keeps_the_day_when_it_can(self, shared, chrome):
+        look = "[__browse.s.day, __browse.s.fridge, __browse.s.sel]"
+        go = lambda f, **h: browse_page(shared, chrome, look, f"__browse.setFridge({json.dumps(f)})", **h)      # noqa: E731
+        assert go("a", day="2026-12-18", fridge="b", sel="2026-12-18/b/0001") == ["2026-12-18", "a", None]
+        assert go(None, day="2026-12-18", fridge="b", sel="2026-12-18/b/0001") == ["2026-12-18", None, "2026-12-18/b/0001"]
+        assert go("a", day="2026-12-05", fridge="b") == ["2026-12-18", "a", None]            # none that day: its newest day
+        assert go("a", day="starred", fridge="b") == ["starred", "a", None]
+
+
+class TestFridgeRemembered:
+    def test_first_visit_then_kept_per_root_and_in_the_url(self, lab, chrome):
+        b = lab()
+        here = "__browse.index.state === 'ok' ? [__browse.s.fridge, __browse.s.day, new URLSearchParams(location.hash.slice(1)).get('fridge')] : null"
+        saved = lambda: {Path(k).name: v.get("chosen", "?") for k, v in json.loads((b["home"] / "fridges.json").read_text())["roots"].items()}      # noqa: E731
+
+        def wait(want):
+            end = time.monotonic() + 5
+            while saved() != want and time.monotonic() < end:
+                time.sleep(.05)
+            assert saved() == want
+        assert browse_page(b, chrome, here) == ["c", "2026-12-20", "c"]              # the fridge with the newest run
+        wait({"lab": "c"})
+        assert browse_page(b, chrome, here, "__browse.setFridge('b')") == ["b", "2026-12-18", "b"]
+        wait({"lab": "b"})
+        assert browse_page(b, chrome, here) == ["b", "2026-12-18", "b"]              # another visit
+        assert browse_page(b, chrome, here, day="2026-12-18", fridge="a")[0] == "a"    # a link shows what it names …
+        assert browse_page(b, chrome, here, day="2026-12-18") == [None, "2026-12-18", None]
+        assert saved() == {"lab": "b"}                                              # … and changes nothing kept
+        assert browse_page(in_many(b), chrome, here)[0] == NAMES[0]                  # its own choice for each root
+        browse_page(b, chrome, here, "__browse.setFridge(null)", day="2026-12-18", fridge="b")
+        wait({"lab": None, "many": NAMES[0]})
+        assert browse_page(lab(b["home"]), chrome, here) == [None, "2026-12-20", None]      # All fridges, after a restart too
+
+
+class TestFlatDays:
+    def test_a_day_is_one_row_and_a_click_chooses_it(self, shared, chrome):
+        got = browse_page(shared, chrome, """[document.querySelector('.day-list').getAttribute('role'), [...document.querySelectorAll('.day')].map(d => [d.getAttribute('role'), d.offsetHeight, d.children.length]),
+          document.querySelector('.day.selected').dataset.day, __browse.s.day, __browse.s.fridge]""", *["document.querySelectorAll('.day')[1].click()"] * 2, day="2026-12-18", fridge="b")
+        assert got == ["listbox", [["option", 34, 4]] * 2, "2026-12-05", "2026-12-05", "b"]
+
+
+class TestNoRunsOnTheFridge:
+    def test_the_card_offers_the_fridge_with_the_most_runs(self, shared, chrome):
+        assert browse_page(shared, chrome, HEAD, day="2026-12-05", fridge="a") == ["2026-12-05", "0 runs · a"]
+        got = browse_page(shared, chrome, NONE, day="2026-12-05", fridge="a")
+        assert got == ["No a runs on 2026-12-05", "This day has 3 runs on other fridges.", "Show 2 on b", "or All fridges"]
+        assert browse_page(shared, chrome, NONE, day="2026-12-20", fridge="a")[1:] == ["This day has 1 run on another fridge.", "Show 1 on c"]
+        after = "document.querySelector('.none') ? null : [__browse.s.day, __browse.s.fridge]"
+        assert browse_page(shared, chrome, after, "document.querySelector('.none .key').click()", day="2026-12-05", fridge="a") == ["2026-12-05", "b"]
+        assert browse_page(shared, chrome, after, "document.querySelector('.none .link').click()", day="2026-12-05", fridge="a") == ["2026-12-05", None]
+
+    def test_a_day_without_any_runs(self, shared, chrome):
+        assert browse_page(shared, chrome, NONE, day="2026-12-06", fridge="a") == ["No runs on 2026-12-06"]
+        assert browse_page(shared, chrome, NONE, day="2026-12-06") == ["No runs on 2026-12-06"]
+
+    def test_go_to_date_can_land_there(self, shared, chrome):
+        got = browse_page(shared, chrome, NONE, "document.querySelector('.goto').click()", "document.querySelector('.gp-day[data-day=\"2026-12-20\"]').click()", day="2026-12-18", fridge="a")
+        assert got[0] == "No a runs on 2026-12-20"
+
+    def test_nothing_starred_on_the_fridge_isnt_a_filter(self, shared, chrome):
+        assert browse_page(shared, chrome, NONE, day="starred", fridge="a") == ["No starred a runs"]
+
+
+class TestHoursBar:
+    KEYS = "(h => h.hidden ? [] : [...h.querySelectorAll('.hkey')].map(k => [k.innerText.trim().split(/\\s+/).join(' '), k.title]))(document.querySelector('.hours'))"
+    ON = "[...document.querySelectorAll('.hkey')].filter(k => k.getAttribute('aria-selected') === 'true' && k.classList.contains('on')).map(k => +k.dataset.hour)"
+    HOUR = "(s => document.querySelector('.pin').hidden ? null : document.querySelector('.pin .sec-name').textContent)()"
+
+    def test_one_key_per_hour_in_the_lists_order(self, shared, browse, chrome, days):
+        ready = f"document.querySelector('.vspace .blk-row') ? {self.KEYS} : null"
+        got = browse_page(browse, chrome, ready, day=days[0])
+        assert got == [["23 1", "23:00–00:00 · 1 run"], ["14 3", "14:00–15:00 · 3 runs"], ["10 2", "10:00–11:00 · 2 runs"], ["09 2", "09:00–10:00 · 2 runs"]]
+        assert [k[0] for k in browse_page(browse, chrome, ready, day=days[0], sort="oldest")] == ["09 2", "10 2", "14 3", "23 1"]
+        assert [k[0] for k in browse_page(browse, chrome, ready, day=days[0], fridge="b")] == ["23 1", "14 1"]
+        for h in ({"day": days[1]}, {"day": "all"}, {"day": days[0], "status": "error"}):       # one hour, or not by hour
+            assert browse_page(browse, chrome, ready, **h) == []
+        look = browse_page(browse, chrome, "(k => k && [k.offsetHeight, getComputedStyle(k.children[0]).fontSize, getComputedStyle(k.children[1]).fontSize, getComputedStyle(k.children[1]).color])(document.querySelector('.hkey'))", day=days[0])
+        assert look == [26, "12px", "10.5px", "rgb(154, 154, 149)"]
+
+    def test_a_click_scrolls_and_the_raised_key_follows(self, shared, chrome):
+        top = "Math.round([...document.querySelectorAll('.vspace .sec-name')].find(e => e.textContent === '12:00').closest('.blk').getBoundingClientRect().top - document.querySelector('.center-scroll').getBoundingClientRect().top)"
+        frame = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        got = browse_page(shared, chrome, "window.__k.length === 5 ? window.__k : null", f"window.__k = [{self.ON}]", "document.querySelector('.hkey[data-hour=\"12\"]').click()", frame,
+                          f"window.__k.push([{self.ON}, {top}, document.querySelector('.pin .sec-name').textContent])",
+                          "document.querySelector('.center-scroll').scrollTop += 74 * 3", frame, f"window.__k.push([{self.ON}, document.querySelector('.pin .sec-name').textContent])",
+                          "document.querySelector('.hkey[data-hour=\"0\"]').click()", frame, f"window.__k.push({self.ON})",       # the list ends before 00:00 gets to the top
+                          "document.querySelector('.center-scroll').scrollTop = 0", frame, f"window.__k.push({self.ON})", day="2026-12-18", fridge="a")
+        assert got == [[19], [[12], 0, "12:00"], [[9], "09:00"], [0], [19]]
+
+    def test_overflow_scrolls_sideways_and_keeps_the_raised_key_in_view(self, shared, chrome):
+        inside = "(() => { const t = document.querySelector('.hours .track'), k = t.querySelector('.on').getBoundingClientRect(), r = t.getBoundingClientRect(); return [k.left >= r.left && k.right <= r.right, t.scrollLeft > 0]; })()"
+        got = browse_page(shared, chrome, "window.__k || null", "document.querySelector('.hkey[data-hour=\"0\"]').click()", "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
+                          f"(() => {{ const t = document.querySelector('.hours .track'); window.__k = [t.scrollWidth > t.clientWidth, t.offsetHeight, getComputedStyle(t).scrollbarWidth, ...{inside}, document.querySelector('.pane.center').scrollWidth <= document.querySelector('.pane.center').clientWidth]; }})()",
+                          day="2026-12-18", fridge="a", width=1240)
+        assert got == [True, 32, "none", True, True, True]
+
+    def test_keys(self, shared, chrome):
+        got = browse_page(shared, chrome, "window.__k || null", "document.querySelector('.hkey.on').focus()", key("ArrowRight"), key("ArrowRight"), key("ArrowLeft"),
+                          f"window.__k = [document.activeElement.dataset.hour, {self.ON}, document.querySelector('.hours .track').getAttribute('role')]", day="2026-12-18", fridge="a")
+        assert got == ["18", [19], "tablist"]                                       # ← and → move; Enter presses the key

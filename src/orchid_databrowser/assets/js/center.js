@@ -1,5 +1,6 @@
-// Center pane: the scope header, then the runs as list rows. One day (or one fridge of it) is grouped by start
-// hour (polish-07 L5); Starred and All days by <date> · <fridge>. The list is the only view (polish-04 L1). It is
+// Center pane: the scope header, the Hours bar (a day with runs in more than one hour, polish-09 H1), then the runs as
+// list rows. One day is grouped by start hour (polish-07 L5); Starred and All days by <date> · <fridge>, or by <date>
+// with a fridge chosen. The list is the only view (polish-04 L1). It is
 // virtualised: the layout is computed as blocks with fixed heights, and only the blocks in view (plus about a
 // screen ahead) are in the DOM. Blocks keep their element while their content is unchanged. The list is one card;
 // each group's heading is a row inside it (polish-07 follow-up; none when a day's runs all started in one hour, polish-08
@@ -8,7 +9,7 @@
 
 import { clock, duration, esc, fridgeColour, pct, took } from './format.js';
 import { icons } from './icons.js';
-import { byHour, dayLabel, fridgeCounts, items, scopeRuns, filterRuns, sections, seriesRange, seriesTimes, thin } from './model.js';
+import { byHour, dayLabel, fridgeCounts, hourSpan, items, scopeRuns, scopeStars, filterRuns, sections, seriesRange, seriesTimes, thin } from './model.js';
 import { drawInto } from './thumbs.js';
 
 // A group heading is a 34 px row inside the list card, with no gap around it; a run is one 40 px line (polish-08 R1).
@@ -73,7 +74,8 @@ function timeRange(runs) {
 // ── list rows ────────────────────────────────────────────────────────
 
 // One line per run (polish-08 R1): star, ID, preview, procedure with its readout and a badge unless it completed, grid,
-// start, took. When the list mixes fridges (R2) the ID is followed by the fridge: its colour dot and name.
+// start, took. When the rows under one heading mix fridges (polish-09 F2) the ID is followed by the fridge: its colour
+// dot and name.
 const ridCell = (id, fridge, cls = '') => `<span class="rid mono"><span class="rno${cls}">${esc(id)}</span>` +
   `${fridge === undefined ? '' : `<span class="rfr"><i style="background:${fridgeColour(fridge)}"></i><span>${esc(fridge)}</span></span>`}</span>`;
 const selbar = '<span class="selbar" aria-hidden="true"></span>';
@@ -107,6 +109,23 @@ function missingRow(path) {
   return `<div class="row-wrap missing"><div class="lrow"><span class="rstar"></span><span class="rid mono"><span class="rno">${esc(path.split('/').pop())}</span></span>
     <span class="rmain"><span class="rname">missing</span><span class="rgrid mono" title="${esc(path)}">${esc(path)}</span></span></div>
     <button type="button" class="key small" data-act="unstar" data-path="${esc(path)}" data-fid="unstar:${esc(path)}">Unstar</button></div>`;
+}
+
+// ── nothing to list (polish-09 F4) ───────────────────────────────────
+
+const EMPTY_H = 216;
+function emptyHtml(app, scoped) {
+  const s = app.s, f = s.fridge;
+  if (scoped.length) return '<div class="well empty">No runs match these filters.</div>';
+  const others = fridgeCounts(scopeRuns(app.runs, { ...s, fridge: null }, app.starred)).sort((a, b) => b[1] - a[1]);
+  const n = others.reduce((t, o) => t + o[1], 0), on = f ? `${esc(f)} ` : '';
+  const what = s.day === 'starred' ? `No starred ${on}runs` : s.day === 'all' ? `No ${on}runs in this root` : `No ${n ? on : ''}runs on ${esc(s.day)}`;
+  if (!f || !n) return `<div class="none"><p class="none-what">${what}</p></div>`;
+  const has = s.day === 'starred' ? `There ${n === 1 ? 'is' : 'are'} ${thin(n)} starred` : `This ${s.day === 'all' ? 'root' : 'day'} has ${thin(n)}`;
+  return `<div class="none"><p class="none-what">${what}</p>
+      <p>${has} run${n === 1 ? '' : 's'} on ${others.length > 1 ? 'other fridges' : 'another fridge'}.</p>
+      <button type="button" class="key" data-act="fridge" data-fridge="${esc(others[0][0])}" data-fid="none:fridge"><span class="fr-ic" style="color:${fridgeColour(others[0][0])}">${icons.fridge}</span><span class="none-to">Show ${thin(others[0][1])} on ${esc(others[0][0])}</span></button>${others.length > 1 ? `
+      <p class="none-all">or <button type="button" class="link" data-act="fridge" data-fridge="" data-fid="none:all">All fridges</button></p>` : ''}</div>`;
 }
 
 // ── root states (polish-02 R6) ───────────────────────────────────────
@@ -160,12 +179,15 @@ export class Center {
               `<span class="sort-name">${o.label}</span><span class="sort-hint">${o.hint}</span></div>`).join('')}</div>
           </div>
         </div>
-      </div><div class="center-scroll" tabindex="-1"><div class="pin" aria-hidden="true"><div class="pin-in"></div></div><div class="vspace"></div></div>`;
+      </div><div class="hours" hidden><span class="hours-label" id="hours-label">Hours</span><div class="track" role="tablist" aria-labelledby="hours-label"></div></div>
+      <div class="center-scroll" tabindex="-1"><div class="pin" aria-hidden="true"><div class="pin-in"></div></div><div class="vspace"></div></div>`;
     this.head = el.querySelector('.center-head');
     this.titleEl = el.querySelector('.ch-title h1'); this.metaEl = el.querySelector('.ch-title .meta');
     this.sortKey = el.querySelector('.sort-key'); this.sortMenu = el.querySelector('.sort-menu');
     this.sortOpts = [...el.querySelectorAll('.sort-opt')];
     this.wireSort();
+    this.hours = el.querySelector('.hours'); this.hourTrack = el.querySelector('.hours .track');
+    this.wireHours();
     this.scroller = el.querySelector('.center-scroll');
     this.space = el.querySelector('.vspace');
     this.pin = el.querySelector('.pin'); this.pinIn = el.querySelector('.pin-in');
@@ -181,19 +203,25 @@ export class Center {
     const app = this.app, s = app.s;
     this.state = app.roots.length ? app.index.state : 'noroots';
     if (WHOLE.has(this.state)) {
-      this.head.hidden = true; this.closeSort(false); this.sections = []; this.missing = [];
+      this.head.hidden = true; this.hours.hidden = true; this.closeSort(false); this.sections = []; this.missing = [];
       this.layout();
       return;
     }
-    const scoped = scopeRuns(app.runs, s, app.starred);
+    const scoped = this.scoped = scopeRuns(app.runs, s, app.starred);
     const shown = filterRuns(scoped, s);
     this.sections = sections(shown, s);
-    const missing = s.day === 'starred' ? app.starredList.filter(p => !app.byPath.has(p)) : [];
+    const missing = s.day === 'starred' ? scopeStars(app.starredList, app.byPath, s.fridge).filter(p => !app.byPath.has(p)) : [];
     this.missing = missing;
-    // R2, R3: one fridge is said once, in the heading; a list that mixes fridges says it on every row instead. Counted
-    // before the Type and Status filters, so that filtering doesn't move the columns.
-    const fridges = fridgeCounts(scoped).map(([f]) => f);
-    this.showFridge = fridges.length > 1;
+    // The fridge is said once: by this heading when the list has one (always the chosen one, also with 0 runs), else by
+    // the section's heading, or on the rows of a section that mixes fridges (polish-09 F2). Counted before the Type and
+    // Status filters, so that filtering doesn't move the columns.
+    const fridges = s.fridge ? [s.fridge] : fridgeCounts(scoped).map(([f]) => f);
+    const mixed = new Map(sections(scoped, s).map(sec => [sec.key, fridgeCounts(sec.runs).length > 1]));
+    const oneHour = this.oneHour = this.sections.length === 1 && byHour(s);          // polish-08 R4: then no heading
+    for (const sec of this.sections) {
+      sec.showFridge = mixed.get(sec.key) || (oneHour && fridges.length > 1);
+      sec.says = byHour(s) && fridges.length > 1 && !sec.showFridge ? sec.runs[0].fridge : null;
+    }
     // The day as the left pane names it; its date is in the breadcrumb.
     const title = s.day === 'starred' ? 'Starred' : !s.day || s.day === 'all' ? 'All days' : dayLabel(s.day).name;
     const hidden = scoped.length !== shown.length ? ` · ${thin(shown.length)} shown` : '';
@@ -214,6 +242,7 @@ export class Center {
       o.hidden = hourly && SORTS[i].value === 'started';
       o.querySelector('.sort-hint').textContent = hourly ? 'by start time' : SORTS[i].hint;
     });
+    this.drawHours();
     this.layout();
   }
 
@@ -228,27 +257,27 @@ export class Center {
       blocks.push({ key: 'scanning', kind: 'scanning', y, h: SCAN_H, label: `scan|${app.rootInfo()?.name}|${app.runs.length}` });
       y += SCAN_H + 8;
     } else if (this.state && !this.sections.length && !this.missing.length) {
-      blocks.push({ key: 'empty', kind: 'empty', y, h: 120 });
-      y += 120;
+      const h = this.scoped.length ? 120 : EMPTY_H;
+      blocks.push({ key: 'empty', kind: 'empty', y, h, label: this.scoped.length ? 'filters' : emptyHtml(app, []) });
+      y += h;
     }
     // One card for every group: headings and rows inside it, the card behind them (drawn first).
     const cardAt = blocks.length, cardY = y = Math.max(y, CARD_Y);
     let lastRow = null, folds = false;
-    const oneHour = this.sections.length === 1 && 'hour' in this.sections[0];          // R4: then no heading
     const head = b => { const lead = y === cardY ? LEAD : 0; blocks.push({ ...b, kind: 'section', y, h: SEC_H + lead, lead, label: `${b.name}|${b.meta}|${b.hourly}|${lead}` }); y += SEC_H + lead; };
     for (const sec of this.sections) {
       const n = sec.runs.length, hourly = 'hour' in sec;
       const name = hourly ? (sec.hour === null ? 'no start time' : `${String(sec.hour).padStart(2, '0')}:00`)
-        : `${sec.multiDay ? `${sec.day} · ` : ''}${sec.fridge}`;
-      const meta = `${thin(n)} run${n === 1 ? '' : 's'}` +
+        : [sec.day, sec.fridge].filter(Boolean).join(' · ');
+      const meta = `${thin(n)} run${n === 1 ? '' : 's'}${sec.says ? ` · ${sec.says}` : ''}` +
         (sec.samples.length ? ` · sample${sec.samples.length > 1 ? 's' : ''} ${sec.samples.join(', ')}` : '');
-      if (!oneHour) head({ key: `sec:${sec.key}`, name, meta, hourly, hour: sec.hour });
+      if (!this.oneHour) head({ key: `sec:${sec.key}`, name, meta, hourly, hour: sec.hour });
       const its = items(sec, app.s, app.s.open);
       folds ||= its.some(it => it.kind === 'series');
       its.forEach((it, i) => {
         // `first`: at the card's top; `last`: the group's last row, no hairline under it (the next heading has its
         // own); `end`: the card's last.
-        lastRow = { key: `row:${it.key}`, kind: 'row', y, h: ROW_H, item: it, first: y === cardY, last: i === its.length - 1 };
+        lastRow = { key: `row:${it.key}`, kind: 'row', y, h: ROW_H, item: it, fr: sec.showFridge, first: y === cardY, last: i === its.length - 1 };
         blocks.push(lastRow);
         y += ROW_H;
       });
@@ -271,7 +300,7 @@ export class Center {
     this.space.style.height = `${y}px`;
     // The ID column is as wide as this list needs, the same on every row: for a fold's range, for the fridge.
     this.space.classList.toggle('folds', folds);
-    this.space.classList.toggle('mixed', this.showFridge);
+    this.space.classList.toggle('mixed', this.sections.some(sec => sec.showFridge));
     this.paint();
   }
 
@@ -280,7 +309,7 @@ export class Center {
     const runSig = r => [r.path, r.status, r.written, app.s.sel === r.path, app.starred.has(r.path), rec(r.path)].join('|');
     if (b.kind === 'row') {
       const it = b.item;
-      return `${b.first}${b.last}${b.end}${this.showFridge}` + (it.kind === 'series' ? `S${it.open}${it.runs.map(runSig).join(',')}` : `R${it.child}${runSig(it.run)}`);
+      return `${b.first}${b.last}${b.end}${b.fr}` + (it.kind === 'series' ? `S${it.open}${it.runs.map(runSig).join(',')}` : `R${it.child}${runSig(it.run)}`);
     }
     return b.kind === 'missing' ? `${b.path}|${b.last}|${b.end}` : b.label || b.kind;
   }
@@ -288,11 +317,11 @@ export class Center {
   html(b) {
     const app = this.app;
     if (b.kind === 'section') return secHead(b);
-    if (b.kind === 'empty') return `<div class="well empty">No runs match these filters.</div>`;
+    if (b.kind === 'empty') return emptyHtml(app, this.scoped);
     if (b.kind === 'state') return stateHtml(app, this.state);
     if (b.kind === 'scanning') return scanHtml(app);
     if (b.kind === 'panel') return '';
-    if (b.kind === 'row') return b.item.kind === 'series' ? seriesRow(app, b.item, this.showFridge) : runRow(app, b.item, this.showFridge);
+    if (b.kind === 'row') return b.item.kind === 'series' ? seriesRow(app, b.item, b.fr) : runRow(app, b.item, b.fr);
     if (b.kind === 'missing') return missingRow(b.path);
     return '';
   }
@@ -355,6 +384,7 @@ export class Center {
     const secs = this.blocks.filter(b => b.kind === 'section');
     let cur = null, next = null;
     for (const b of secs) { if (b.y + b.lead <= top) cur = b; else { next = b; break; } }
+    this.raiseHour(cur || secs[0]);
     if (!cur) { this.pin.hidden = true; return; }
     this.pin.hidden = false;
     const html = secHead(cur);
@@ -363,13 +393,68 @@ export class Center {
     this.pinIn.style.transform = `translateY(${push}px)`;
   }
 
-  // L3: a strip bar was clicked: the group of that hour at the top (or the nearest hour that has runs).
+  // ── the Hours bar (polish-09 H1) ────────────────────────────────────
+
+  // One key per hour with runs, in the list's order; only with more than one.
+  drawHours() {
+    const secs = this.sections.filter(sec => (sec.hour ?? null) !== null), show = secs.length > 1;
+    this.hours.hidden = !show;
+    this.held = null;
+    const html = !show ? '' : secs.map(({ hour, runs }) => {
+      const tip = `${hourSpan(hour)} · ${thin(runs.length)} run${runs.length === 1 ? '' : 's'}`;
+      return `<button type="button" class="tseg hkey" role="tab" aria-selected="false" tabindex="-1" data-hour="${hour}" data-fid="hour:${hour}" title="${tip}" aria-label="${tip}">` +
+        `<span class="mono">${String(hour).padStart(2, '0')}</span><span class="count mono">${thin(runs.length)}</span></button>`;
+    }).join('');
+    if (this.hourTrack._html === html) return;
+    const had = this.hourTrack.contains(document.activeElement) ? document.activeElement.dataset.fid : null;
+    this.hourTrack.innerHTML = html; this.hourTrack._html = html; this.raised = null;
+    if (had) this.hourTrack.querySelector(`[data-fid="${had}"]`)?.focus({ preventScroll: true });
+  }
+
+  // The hour in view: the one whose heading is at the top, or the one just clicked when the list ends before its
+  // heading can get there.
+  raiseHour(sec) {
+    if (this.hours.hidden) return;
+    if (this.held && Math.abs(this.scroller.scrollTop - this.held.top) > 1) this.held = null;
+    const hour = this.held ? this.held.hour : sec?.hour, key = this.hourTrack.querySelector(`[data-hour="${hour}"]`);
+    if (!key || this.raised === key) return;
+    this.raised = key;
+    for (const k of this.hourTrack.children) {
+      k.classList.toggle('on', k === key); k.setAttribute('aria-selected', String(k === key)); k.tabIndex = k === key ? 0 : -1;
+    }
+    this.showKey(key);
+  }
+
+  showKey(key) {
+    const t = this.hourTrack, l = key.offsetLeft - t.offsetLeft - 3, r = l + key.offsetWidth + 6;
+    if (l < t.scrollLeft) t.scrollLeft = l; else if (r > t.scrollLeft + t.clientWidth) t.scrollLeft = r - t.clientWidth;
+  }
+
+  // That hour's heading to the top.
   scrollToHour(h) {
-    const secs = this.blocks.filter(b => b.kind === 'section' && b.hourly && b.hour !== null);
-    if (!secs.length) return;
-    const b = secs.find(x => x.hour === h) || secs.reduce((a, x) => (Math.abs(x.hour - h) < Math.abs(a.hour - h) ? x : a));
+    const secs = this.blocks.filter(b => b.kind === 'section' && b.hourly), b = secs.find(x => x.hour === h);
+    if (!b) return;
     this.scroller.scrollTop = b === secs[0] ? 0 : b.y;
+    this.held = { hour: h, top: this.scroller.scrollTop };
     this.paint();
+  }
+
+  wireHours() {
+    const t = this.hourTrack;
+    t.addEventListener('click', e => { const k = e.target.closest('.hkey'); if (k) this.scrollToHour(+k.dataset.hour); });
+    t.addEventListener('keydown', e => {
+      const keys = [...t.children], i = keys.indexOf(document.activeElement);
+      const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: keys.length - 1 }[e.key];
+      if (i < 0 || to === undefined) return;                    // Enter and Space press the key
+      e.preventDefault();
+      const k = keys[Math.max(0, Math.min(keys.length - 1, to))];
+      k.focus({ preventScroll: true }); this.showKey(k);
+    });
+    // A plain mouse wheel moves an overflowing track sideways.
+    t.addEventListener('wheel', e => {
+      if (t.scrollWidth <= t.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault(); t.scrollLeft += e.deltaY;
+    }, { passive: false });
   }
 
   scrollToTop() { this.scroller.scrollTop = 0; }

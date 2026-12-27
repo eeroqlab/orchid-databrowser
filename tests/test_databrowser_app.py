@@ -108,6 +108,29 @@ def test_stars_are_per_root_and_survive_a_restart(roots, tmp_path):
     assert all("root" in e and Path(e["root"]).is_absolute() for e in Store(home).starred())
 
 
+def test_fridge_colours_go_by_first_appearance_and_are_kept(tmp_path):
+    from orchid_databrowser.store import FALLBACK, FALLBACK_REST, FRIDGE_COLOURS
+    s = Store(tmp_path)
+    got = s.fridge_colours("/r", ["x", "bluefors", "y"])
+    assert (got["x"], got["y"], got["bluefors"]) == (*FALLBACK[:2], FRIDGE_COLOURS["bluefors"])
+    more = Store(tmp_path).fridge_colours("/r", ["z", "y", "x", "p", "q", "r", "s"])       # an older run turned up: x and y keep theirs
+    assert [more[k] for k in "xyzpqrs"] == [*FALLBACK, FALLBACK_REST, FALLBACK_REST]
+    assert s.fridge_colours("/other", ["y"])["y"] == FALLBACK[0]                      # per root
+    s.choose_fridge("/r", "y")
+    assert s.fridge_colours("/r", [])["z"] == more["z"] and s.chosen_fridge("/r") == {"chosen": "y"}
+    assert s.chosen_fridge("/other") is None
+    (tmp_path / "fridges.json").write_text("{not json")
+    assert s.chosen_fridge("/r") is None and s.fridge_colours("/r", ["y"])["y"] == FALLBACK[0]
+
+
+def test_the_index_sends_the_colours_and_the_kept_fridge(client):
+    c, got = client, ready(client)
+    assert got["fridge"] is None and {r["fridge"] for r in got["runs"]} <= set(got["colours"])
+    assert c.post("/api/fridge", json={"root": 0, "fridge": "iceox"}).get_json() == {"chosen": "iceox"}
+    assert c.get("/api/index?root=0").get_json()["fridge"] == {"chosen": "iceox"} and c.get("/api/index?root=1").get_json().get("fridge") is None
+    assert c.post("/api/fridge", json={"root": 0, "fridge": 3}).status_code == 400
+
+
 def test_a_starred_run_can_go_missing(roots, tmp_path):
     store = Store(tmp_path / "home")
     store.set_star(str(roots[0].resolve()), "2026-12-04/iceox/9999", True)
