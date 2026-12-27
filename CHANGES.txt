@@ -35,3 +35,11 @@ Changes
    every plot. The CSV has a direction column, in the order of measurement. Copy Python and new previews follow.
    Such plots open on Both, also from a saved workspace. Against the index or another readout, on stacked axes and in
    multi-line plots nothing changes. Choices are saved as "directions" (workspace.json still version 3).
+
+6. A calmer Browse page. A run in the list is one 40 px line: star, ID, preview, procedure with its readouts, grid,
+   start and how long it took; about 18 fit where 12 did. The size and the status dot are gone from the list: a run
+   says its status only when it didn't complete. The fridge is said once, in the heading ("Yesterday  9 runs ·
+   bluefors"), or on every row when the list mixes fridges. Hour headings and the strips under the days show only when
+   there are runs in more than one hour. The first dot of the Status filter reads Done. The inspector starts with the
+   axes, readouts, start and sample; path, size, write mode and files are under Details, closed at first and then kept
+   as you left it. Its icon keys have names under them. Very small and very large round numbers read 1e-6, not 1.00e-6.

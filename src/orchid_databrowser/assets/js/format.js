@@ -6,7 +6,7 @@ export function num(v) {
   if (v === null || v === undefined || !isFinite(v)) return '—';
   if (v === 0) return '0';
   const a = Math.abs(v);
-  if (a >= 1e4 || a < 1e-3) return v.toExponential(2).replace('e+', 'e');
+  if (a >= 1e4 || a < 1e-3) return v.toExponential(2).replace(/\.?0+e/, 'e').replace('e+', 'e');      // 1e-6, 1.5e-7
   return String(+v.toPrecision(3));
 }
 
@@ -27,6 +27,10 @@ export function clock(iso) {
   return typeof iso === 'string' && iso.length >= 16 ? iso.slice(11, 16) : '—';
 }
 
+export function clockSeconds(iso) {
+  return typeof iso === 'string' && iso.length >= 19 ? iso.slice(11, 19) : null;
+}
+
 export function stamp(iso) {
   return typeof iso === 'string' && iso.length >= 19 ? `${iso.slice(0, 10)} ${iso.slice(11, 19)}` : '—';
 }
@@ -40,6 +44,14 @@ export function duration(s) {
   return m ? `${h} h ${m} min` : `${h} h`;
 }
 
+// A duration in at most 6 characters, for the run list's 44 px column: "1.7 s", "30 s", "12 min", "3.1 h".
+export function took(s) {
+  if (s === null || s === undefined || !isFinite(s)) return '—';
+  if (s < 59.5) return duration(s);
+  if (s < 3570) return `${Math.round(s / 60)} min`;
+  return s < 359640 ? `${(s / 3600).toFixed(1)} h` : `${Math.round(s / 3600)} h`;
+}
+
 export function size(b) {
   if (b === null || b === undefined) return '—';
   if (b < 1000) return `${b} B`;
@@ -50,12 +62,6 @@ export function size(b) {
 
 export function pct(f) {
   return f === null || f === undefined ? '' : `${Math.round(f * 100)}%`;
-}
-
-export function axisLabel(axis) {
-  if (axis.name) return axis.name;
-  const names = (axis.ctrls || []).map(c => c.name);
-  return names.length === 1 ? names[0] : `(${names.join(', ')})`;
 }
 
 export const STATUS_LABEL = { completed: 'Completed', stopped: 'Stopped', error: 'Error', running: 'Running', interrupted: 'Interrupted' };

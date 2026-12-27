@@ -2,17 +2,21 @@
 // hour (polish-07 L5); Starred and All days by <date> · <fridge>. The list is the only view (polish-04 L1). It is
 // virtualised: the layout is computed as blocks with fixed heights, and only the blocks in view (plus about a
 // screen ahead) are in the DOM. Blocks keep their element while their content is unchanged. The list is one card;
-// each group's heading is a row inside it (polish-07 follow-up), and the heading of the group at the top stays
+// each group's heading is a row inside it (polish-07 follow-up; none when a day's runs all started in one hour, polish-08
+// R4), and the heading of the group at the top stays
 // pinned while its rows scroll (a copy drawn over the list, the same size, pushed up by the next one).
 
-import { axisLabel, clock, duration, esc, fridgeColour, pct, size } from './format.js';
+import { clock, duration, esc, fridgeColour, pct, took } from './format.js';
 import { icons } from './icons.js';
-import { byHour, fridgeCounts, items, scopeRuns, filterRuns, sections, seriesRange, seriesTimes, thin } from './model.js';
+import { byHour, dayLabel, fridgeCounts, items, scopeRuns, filterRuns, sections, seriesRange, seriesTimes, thin } from './model.js';
 import { drawInto } from './thumbs.js';
 
-// A group heading is a 34 px row inside the list card, with no gap around it; rows are 60 px for the 120 × 40
-// preview strip (L2). The card has no inner padding, so rows reach its edges (B5).
-const SEC_H = 34, ROW_H = 60, CARD_Y = 4;
+// A group heading is a 34 px row inside the list card, with no gap around it; a run is one 40 px line (polish-08 R1).
+// The card has no inner padding, so rows reach its edges (B5).
+const SEC_H = 34, ROW_H = 40, CARD_Y = 4;
+// A heading under a row has 7 px of that row's own empty space above it (40 px around a 26 px thumbnail); the card's
+// first heading gets the same (R4).
+const LEAD = 7;
 // The pinned heading is the heading row itself, drawn at the top: it takes over as soon as the heading reaches
 // the top edge, and the next heading pushes it out 1:1.
 const PIN_H = SEC_H;
@@ -49,7 +53,7 @@ function star(app, run, extra = '') {
     `aria-pressed="${on}" aria-label="${on ? 'Unstar' : 'Star'} run ${esc(run.id)}" title="${on ? 'Unstar' : 'Star'} (S)">${on ? icons.starFilled : icons.star}</button>`;
 }
 
-// One line of squares, oldest to newest. A long series (polish-07: ×40 in an hour) shows its newest 5 and `+N`,
+// One line of squares, oldest to newest (drawn right to left, so newest first here). A long series (polish-07: ×40 in an hour) shows its newest 5 and `+N`,
 // whose tooltip counts the rest by status.
 const SQ_MAX = 6;
 function squares(app, runs) {
@@ -57,8 +61,8 @@ function squares(app, runs) {
   const by = {};
   for (const r of rest) by[r.status] = (by[r.status] || 0) + 1;
   const more = rest.length ? `<span class="sq-more mono" title="${rest.length} earlier: ${esc(Object.entries(by).map(([k, v]) => `${v} ${k}`).join(', '))}">+${rest.length}</span>` : '';
-  return `<span class="squares">${more}${[...shown].reverse().map(r =>
-    `<i class="sq s-${r.status} ${app.s.sel === r.path ? 'sel' : ''}" title="${esc(r.id)} · ${esc(r.status)}"></i>`).join('')}</span>`;
+  return `<span class="squares">${shown.map(r =>
+    `<i class="sq s-${r.status} ${app.s.sel === r.path ? 'sel' : ''}" title="${esc(r.id)} · ${esc(r.status)}"></i>`).join('')}${more}</span>`;
 }
 
 function timeRange(runs) {
@@ -66,30 +70,26 @@ function timeRange(runs) {
   return a ? (clock(a) === clock(b) ? clock(a) : `${clock(a)}–${clock(b)}`) : '—';
 }
 
-function seriesSize(app, runs) {
-  let total = 0;
-  for (const r of runs) { const rec = app.thumbs.get(r.path); if (!rec || rec.size == null) return '—'; total += rec.size; }
-  return size(total);
-}
-
 // ── list rows ────────────────────────────────────────────────────────
 
-// L5: with all fridges of a day in one list, each row says its fridge under its ID (icon in the fridge colour).
-const fridgeTag = f => `<span class="rfr"><span class="fr-ic" style="color:${fridgeColour(f)}">${icons.fridgeSmall}</span>${esc(f)}</span>`;
-const ridCell = (id, fridge, cls = '') => fridge === undefined ? `<span class="rid mono ${cls}">${esc(id)}</span>`
-  : `<span class="rid-cell"><span class="rid mono ${cls}">${esc(id)}</span>${fridgeTag(fridge)}</span>`;
+// One line per run (polish-08 R1): star, ID, preview, procedure with its readout and a badge unless it completed, grid,
+// start, took. When the list mixes fridges (R2) the ID is followed by the fridge: its colour dot and name.
+const ridCell = (id, fridge, cls = '') => `<span class="rid mono"><span class="rno${cls}">${esc(id)}</span>` +
+  `${fridge === undefined ? '' : `<span class="rfr"><i style="background:${fridgeColour(fridge)}"></i><span>${esc(fridge)}</span></span>`}</span>`;
 const selbar = '<span class="selbar" aria-hidden="true"></span>';
+const thumbCell = path => `<span class="well mini thumb" data-thumb="${esc(path)}"></span>`;
+const what = r => `<span class="rname">${esc(r.name)}</span><span class="rreads">${esc(readoutNames(r))}</span>`;
+const whatTip = r => esc([r.name, readoutNames(r)].filter(Boolean).join(' · '));
+const gridCell = r => `<span class="rgrid mono" title="${esc(r.grid)}">${esc(r.grid)}</span>`;
 
 function runRow(app, it, fr) {
-  const r = it.run, rec = app.thumbs.get(r.path), sel = app.s.sel === r.path;
+  const r = it.run, sel = app.s.sel === r.path;
+  const said = `Run ${r.id} ${r.name}${fr ? `, ${r.fridge}` : ''}${r.status === 'completed' ? '' : `, ${r.status}`}`;
   return `<div class="row-wrap ${it.child ? 'child' : ''} ${sel ? 'selected' : ''}" data-path="${esc(r.path)}">${sel ? selbar : ''}
-    <button type="button" class="lrow" data-act="select" data-path="${esc(r.path)}" data-fid="row:${esc(r.path)}" aria-pressed="${sel}" aria-label="Run ${esc(r.id)} ${esc(r.name)}${fr ? `, ${esc(r.fridge)}` : ''}">
-      <span class="sdot s-${r.status}"></span>${ridCell(r.id, fr ? r.fridge : undefined)}
-      <span class="well mini thumb" data-thumb="${esc(r.path)}"></span>
-      <span class="rmain"><span class="rname">${esc(r.name)}${statusBadge(app, r, 'ibadge')}</span><span class="rgrid mono">${esc(r.grid)}</span></span>
-      <span class="rreads">${esc(readoutNames(r))}</span>
-      <span class="rtime mono">${clock(r.started)} · ${duration(r.dur)}</span>
-      <span class="rsize mono">${size(rec?.size)}</span>
+    <button type="button" class="lrow" data-act="select" data-path="${esc(r.path)}" data-fid="row:${esc(r.path)}" aria-pressed="${sel}" aria-label="${esc(said)}">
+      <span class="rstar"></span>${ridCell(r.id, fr ? r.fridge : undefined)}${thumbCell(r.path)}
+      <span class="rmain" title="${whatTip(r)}">${what(r)}${statusBadge(app, r, 'ibadge')}</span>${gridCell(r)}
+      <span class="rtime mono">${clock(r.started)}</span><span class="rtook mono" title="${duration(r.dur)}">${took(r.dur)}</span>
     </button>${star(app, r)}</div>`;
 }
 
@@ -97,18 +97,15 @@ function seriesRow(app, it, fr) {
   const r = it.latest, sel = it.runs.some(m => m.path === app.s.sel);
   return `<div class="row-wrap series ${sel ? 'has-sel' : ''}">
     <button type="button" class="lrow" data-act="series" data-series="${esc(it.id)}" data-fid="${esc(it.key)}" aria-expanded="${it.open}">
-      <span class="chev ${it.open ? 'open' : ''}">${icons.chevron}</span>${ridCell(seriesRange(it.runs), fr ? r.fridge : undefined, 'range')}
-      <span class="well mini thumb" data-thumb="${esc(r.path)}"></span>
-      <span class="rmain"><span class="rname">${esc(r.name)}<span class="ibadge count">× ${it.runs.length}</span></span><span class="rgrid mono">${esc(r.grid)}</span></span>
-      <span class="rreads">${squares(app, it.runs)}</span>
-      <span class="rtime mono">${timeRange(it.runs)}</span>
-      <span class="rsize mono">${seriesSize(app, it.runs)}</span>
+      <span class="chev ${it.open ? 'open' : ''}">${icons.chevron}</span>${ridCell(seriesRange(it.runs), fr ? r.fridge : undefined, ' range')}${thumbCell(r.path)}
+      <span class="rmain" title="${whatTip(r)}">${what(r)}<span class="ibadge count">× ${it.runs.length}</span>${squares(app, it.runs)}</span>${gridCell(r)}
+      <span class="rtime rspan mono">${timeRange(it.runs)}</span>
     </button></div>`;
 }
 
 function missingRow(path) {
-  return `<div class="row-wrap missing"><div class="lrow"><span class="sdot"></span><span class="rid mono">${esc(path.split('/').pop())}</span>
-    <span class="rmain"><span class="rname">missing</span><span class="rgrid mono">${esc(path)}</span></span></div>
+  return `<div class="row-wrap missing"><div class="lrow"><span class="rstar"></span><span class="rid mono"><span class="rno">${esc(path.split('/').pop())}</span></span>
+    <span class="rmain"><span class="rname">missing</span><span class="rgrid mono" title="${esc(path)}">${esc(path)}</span></span></div>
     <button type="button" class="key small" data-act="unstar" data-path="${esc(path)}" data-fid="unstar:${esc(path)}">Unstar</button></div>`;
 }
 
@@ -193,13 +190,16 @@ export class Center {
     this.sections = sections(shown, s);
     const missing = s.day === 'starred' ? app.starredList.filter(p => !app.byPath.has(p)) : [];
     this.missing = missing;
-    this.showFridge = byHour(s) && !s.fridge;       // L5: all fridges of one day in one list
-    const title = s.day === 'starred' ? 'Starred' : !s.day || s.day === 'all' ? 'All days' : `${s.day}${s.fridge ? ` / ${s.fridge}` : ''}`;
-    const fr = fridgeCounts(scoped).map(([f, n]) => `${esc(f)} ${n}`).join(' · ');
-    const hidden = scoped.length !== shown.length ? ` · ${shown.length} shown` : '';
+    // R2, R3: one fridge is said once, in the heading; a list that mixes fridges says it on every row instead. Counted
+    // before the Type and Status filters, so that filtering doesn't move the columns.
+    const fridges = fridgeCounts(scoped).map(([f]) => f);
+    this.showFridge = fridges.length > 1;
+    // The day as the left pane names it; its date is in the breadcrumb.
+    const title = s.day === 'starred' ? 'Starred' : !s.day || s.day === 'all' ? 'All days' : dayLabel(s.day).name;
+    const hidden = scoped.length !== shown.length ? ` · ${thin(shown.length)} shown` : '';
     this.head.hidden = false;
     this.titleEl.textContent = title;
-    this.metaEl.textContent = `${scoped.length} run${scoped.length === 1 ? '' : 's'}${fr ? ' · ' + fr : ''}${hidden}`;
+    this.metaEl.textContent = `${thin(scoped.length)} run${scoped.length === 1 ? '' : 's'}${fridges.length === 1 ? ` · ${fridges[0]}` : ''}${hidden}`;
     // Grouped by hour (a day or a fridge), runs go by start time whatever the sort: the menu offers Newest first and
     // Oldest first, both "by start time", and Start time (the same as Newest first there) is left out.
     const hourly = byHour(s);
@@ -233,28 +233,29 @@ export class Center {
     }
     // One card for every group: headings and rows inside it, the card behind them (drawn first).
     const cardAt = blocks.length, cardY = y = Math.max(y, CARD_Y);
-    let lastRow = null;
+    let lastRow = null, folds = false;
+    const oneHour = this.sections.length === 1 && 'hour' in this.sections[0];          // R4: then no heading
+    const head = b => { const lead = y === cardY ? LEAD : 0; blocks.push({ ...b, kind: 'section', y, h: SEC_H + lead, lead, label: `${b.name}|${b.meta}|${b.hourly}|${lead}` }); y += SEC_H + lead; };
     for (const sec of this.sections) {
       const n = sec.runs.length, hourly = 'hour' in sec;
       const name = hourly ? (sec.hour === null ? 'no start time' : `${String(sec.hour).padStart(2, '0')}:00`)
         : `${sec.multiDay ? `${sec.day} · ` : ''}${sec.fridge}`;
       const meta = `${thin(n)} run${n === 1 ? '' : 's'}` +
         (sec.samples.length ? ` · sample${sec.samples.length > 1 ? 's' : ''} ${sec.samples.join(', ')}` : '');
-      blocks.push({ key: `sec:${sec.key}`, kind: 'section', y, h: SEC_H, name, meta, hourly, hour: sec.hour,
-        top: y === cardY, label: `${name}|${meta}|${hourly}|${y === cardY}` });
-      y += SEC_H;
+      if (!oneHour) head({ key: `sec:${sec.key}`, name, meta, hourly, hour: sec.hour });
       const its = items(sec, app.s, app.s.open);
+      folds ||= its.some(it => it.kind === 'series');
       its.forEach((it, i) => {
-        // `last`: the group's last row, no hairline under it (the next heading has its own); `end`: the card's last.
-        lastRow = { key: `row:${it.key}`, kind: 'row', y, h: ROW_H, item: it, first: false, last: i === its.length - 1 };
+        // `first`: at the card's top; `last`: the group's last row, no hairline under it (the next heading has its
+        // own); `end`: the card's last.
+        lastRow = { key: `row:${it.key}`, kind: 'row', y, h: ROW_H, item: it, first: y === cardY, last: i === its.length - 1 };
         blocks.push(lastRow);
         y += ROW_H;
       });
     }
     if (this.missing.length) {
       const meta = `${this.missing.length} starred run${this.missing.length === 1 ? '' : 's'} not found`;
-      blocks.push({ key: 'sec:missing', kind: 'section', y, h: SEC_H, name: 'missing', meta, top: y === cardY, label: `missing|${meta}|${y === cardY}` });
-      y += SEC_H;
+      head({ key: 'sec:missing', name: 'missing', meta });
       this.missing.forEach((p, i) => {
         lastRow = { key: `miss:${p}`, kind: 'missing', y, h: ROW_H, path: p, last: i === this.missing.length - 1 };
         blocks.push(lastRow);
@@ -268,6 +269,9 @@ export class Center {
     }
     this.blocks = blocks;
     this.space.style.height = `${y}px`;
+    // The ID column is as wide as this list needs, the same on every row: for a fold's range, for the fridge.
+    this.space.classList.toggle('folds', folds);
+    this.space.classList.toggle('mixed', this.showFridge);
     this.paint();
   }
 
@@ -341,9 +345,7 @@ export class Center {
     for (const b of this.blocks) {
       if (b.y + b.h < lo || b.y > hi) continue;
       const its = b.kind === 'row' ? [b.item] : [];
-      // A series shows its latest run's thumbnail but its total size, so it needs every run's record; latest first.
-      for (const it of its) out.push(...(it.kind === 'series'
-        ? [it.latest.path, ...it.runs.map(r => r.path).filter(p => p !== it.latest.path)] : [it.run.path]));
+      for (const it of its) out.push(it.kind === 'series' ? it.latest.path : it.run.path);
     }
     return out;
   }
@@ -352,8 +354,8 @@ export class Center {
   paintPin(top) {
     const secs = this.blocks.filter(b => b.kind === 'section');
     let cur = null, next = null;
-    for (const b of secs) { if (b.y <= top) cur = b; else { next = b; break; } }
-    if (!cur || top < cur.y) { this.pin.hidden = true; return; }
+    for (const b of secs) { if (b.y + b.lead <= top) cur = b; else { next = b; break; } }
+    if (!cur) { this.pin.hidden = true; return; }
     this.pin.hidden = false;
     const html = secHead(cur);
     if (this.pinIn._html !== html) { this.pinIn.innerHTML = html; this.pinIn._html = html; }

@@ -1,5 +1,5 @@
 // Left pane (polish-07): the root card and its menu (switch, Add root…, Remove with Undo), Starred and All days,
-// the days list (Today, Yesterday, weekdays, then dates; a 24-hour activity strip under each; a day opens to its
+// the days list (Today, Yesterday, weekdays, then dates; a 24-hour activity strip under each with runs in more than one hour; a day opens to its
 // fridges), the Go to date popover, and the Show tracks (Type, Status) at the bottom.
 //
 // The pane is built once. Each part is redrawn only when its markup changes, so hover, the open menu, the add
@@ -187,8 +187,10 @@ export class Left {
     for (const d of days) {
       const { name, date } = dayLabel(d.day, today);
       const open = !!this.openDays?.has(d.day), sel = s.day === d.day && !s.fridge;
-      const bars = stripBars(d.hours || new Array(24).fill(0)).map(b =>
-        `<span class="hb" data-hour="${b.h}" title="${b.tip}"><i${b.n ? '' : ' class="z"'} style="height:${b.n ? Math.max(2, Math.round(b.f * STRIP_H)) : 1}px"></i></span>`).join('');
+      // polish-08 L1: a strip only for a day with runs in more than one hour; an empty hour is blank.
+      const hours = d.hours || [], strip = hours.filter(n => n > 0).length > 1;
+      const bars = !strip ? '' : stripBars(hours).map(b => (!b.n ? '<span class="hb"></span>'
+        : `<span class="hb" data-hour="${b.h}" title="${b.tip}"><i style="height:${Math.max(2, Math.round(b.f * STRIP_H))}px"></i></span>`)).join('');
       const fridges = open ? `<div class="fridges" role="group">${d.fridges.map(f => {
         const on = s.day === d.day && s.fridge === f.fridge;
         return `<div class="tree-row fr${on ? ' selected' : ''}" role="treeitem" aria-level="2" aria-selected="${on}" ` +
@@ -202,7 +204,7 @@ export class Left {
         `<div class="day-row${sel ? ' selected' : ''}" data-act="day" data-day="${esc(d.day)}">${selbar}` +
         `<span class="day-line"><span class="chev${open ? ' open' : ''}" data-act="toggle" data-day="${esc(d.day)}">${icons.treeChev}</span>` +
         `<span class="day-name">${esc(name)}</span><span class="day-date mono">${esc(date)}</span><span class="count mono">${thin(d.count)}</span></span>` +
-        `<span class="strip" data-day="${esc(d.day)}">${bars}</span></div>${fridges}</div>`;
+        `${strip ? `<span class="strip" data-day="${esc(d.day)}">${bars}</span>` : ''}</div>${fridges}</div>`;
     }
     return html;
   }
@@ -222,8 +224,11 @@ export class Left {
     const present = new Set(app.runs.map(r => r.status));
     const statuses = seg('status', 'all', 'All', `All statuses, ${plural(c.status.all, 'run')}`) + STATUSES
       .filter(st => ['completed', 'stopped', 'error'].includes(st) || present.has(st))
-      .map(st => seg('status', st, `<span class="sdot s-${st}"></span>${n(c.status[st])}`,
-        `${STATUS_LABEL[st]}, ${plural(c.status[st] ?? 0, 'run')}`, STATUS_LABEL[st])).join('');
+      .map(st => {                                 // polish-08 L2: the first is named in the track, the rest on hover
+        const named = `${STATUS_LABEL[st]} ${thin(c.status[st] ?? 0)}`, done = st === 'completed';
+        return seg('status', st, `<span class="sdot s-${st}"></span>${done ? 'Done' : ''}${n(c.status[st])}`,
+          done ? `Done ${thin(c.status[st] ?? 0)}` : named, named);
+      }).join('');
     const note = app.index.note ? `<p class="note warn">${esc(app.index.note)}</p>` : '';
     return `<h2 class="label" id="show-label">Show</h2>
       <div class="track" role="radiogroup" aria-label="Type">${types}</div>
@@ -313,6 +318,7 @@ export class Left {
     this.gp.addEventListener('keydown', e => this.gotoKeyDown(e));
     this.gotoKey.setAttribute('aria-expanded', 'true');
     this.gotoKey.classList.add('pressed');
+    this.scroll.classList.add('under-goto');       // polish-08 L3: no chosen row showing around the popover's top corners
     this.drawGoto();
     this.placeGoto();
     (this.gp.querySelector('.gp-day.chosen:not(:disabled)') || this.gp.querySelector('.gp-day:not(:disabled)'))?.focus();
@@ -333,6 +339,7 @@ export class Left {
   closeGoto(refocus = true) {
     if (!this.gp) return;
     this.gp.remove(); this.gp = null;
+    this.scroll.classList.remove('under-goto');
     this.gotoKey.setAttribute('aria-expanded', 'false');
     this.gotoKey.classList.remove('pressed');
     if (refocus) this.gotoKey.focus();
@@ -414,7 +421,7 @@ export class Left {
   click(e) {
     const app = this.app;
     if (e.target.closest('.root-card')) { this.menuOpen ? this.closeMenu() : this.openMenu(); return; }
-    const bar = e.target.closest('.hb');
+    const bar = e.target.closest('.hb[data-hour]');
     if (bar) { this.goToDay(bar.closest('.strip').dataset.day, +bar.dataset.hour); return; }
     const b = e.target.closest('[data-act]');
     if (!b) return;
