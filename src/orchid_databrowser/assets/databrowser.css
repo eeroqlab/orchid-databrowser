@@ -913,7 +913,8 @@ h1, h2, p { margin: 0; }
    one event chip, under the lowest time plot's time axis (follow-up 1) */
 .ev-line { position: absolute; width: 2px; margin-left: -1px; pointer-events: none; }
 .ev-echip { position: absolute; bottom: 4px; display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border-radius: 7px;
-  background: var(--text); color: #fff; font-size: 12px; white-space: nowrap; pointer-events: none; }
+  box-sizing: border-box; background: var(--text); color: #fff; font-size: 12px; white-space: nowrap; pointer-events: none; }
+.ev-echip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ev-echip i { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(255,255,255,.85); flex: none; }
 .ev-echip[hidden] { display: none; }
 /* E3: state lanes inside the lowest time plot, between its data and its time axis (follow-up 5); the name in the
@@ -958,6 +959,7 @@ h1, h2, p { margin: 0; }
 .ev-arrow { text-align: center; font-size: 11px; color: var(--muted); }
 .ev-to { text-align: right; font-size: 12.5px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ev-to.rep { color: var(--muted); font-weight: 400; }                      /* a value set again, unchanged */
+.ev-did { grid-column: 3 / -1; font-size: 12px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }      /* an action: what it set */
 .ev-unit { font-size: 11px; color: var(--muted); }
 .ev-row.bool .ev-to { grid-column: 3 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-right: 26px; font-size: 12px; }
 .ev-switch { position: relative; display: inline-block; flex: none; width: 22px; height: 12px; border-radius: 6px; background: #D6D6D1; vertical-align: middle; }

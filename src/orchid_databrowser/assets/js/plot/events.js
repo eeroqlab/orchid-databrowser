@@ -50,29 +50,35 @@ export function plottedColours(cat, plots) {
 }
 
 // Every event with what the list and State views need: the parameter's value before it (`from`, undefined for its
-// first event), `first`, and `values`, every parameter's value after it (a parameter not set yet is absent).
+// first event), `first`, and `values`, every parameter's value after it (a parameter not set yet is absent). An action
+// (an event with `set`) also changes the controllers it set.
 export function eventRows(list) {
   const cur = {};
   return list.map((e, i) => {
     const first = !(e.param in cur), from = cur[e.param];
-    cur[e.param] = e.value;
-    return { i, t: e.t, param: e.param, value: e.value, from, first, values: { ...cur } };
+    for (const [name, value] of changesOf(e)) cur[name] = value;
+    return { i, t: e.t, param: e.param, value: e.value, from, first, ...(e.set ? { set: e.set } : {}), values: { ...cur } };
   });
 }
+
+// What an event changed, as [name, value] pairs: its own parameter, then what an action set.
+const changesOf = e => [[e.param, e.value], ...(e.set || [])];
 
 // The value of every parameter after event i: the State view's row.
 export function stateAt(list, i) {
   const out = {};
-  for (let k = 0; k <= i && k < list.length; k++) out[list[k].param] = list[k].value;
+  for (let k = 0; k <= i && k < list.length; k++) for (const [name, value] of changesOf(list[k])) out[name] = value;
   return out;
 }
 
 // The State view's cells of one row, for the shown parameters: the value the row's event changed (`changed`),
 // the others faint, empty before a parameter is first set; an on/off parameter only on its own row, as the
-// switch alone (`switch`), empty on the others.
+// switch alone (`switch`), empty on the others. An action changes several; its own column says `done` or `failed`, only
+// on its row.
 export function stateCells(row, params) {
   return params.map(p => {
-    const mine = row.param === p.name;
+    const mine = changesOf(row).some(([name]) => name === p.name);
+    if (p.kind === 'action') return mine ? { name: p.name, show: 'changed', value: row.values[p.name] } : { name: p.name, show: 'empty' };
     if (p.kind === 'bool') return mine ? { name: p.name, show: 'switch', value: row.values[p.name] } : { name: p.name, show: 'empty' };
     if (!(p.name in row.values)) return { name: p.name, show: 'empty' };
     return { name: p.name, show: mine ? 'changed' : 'faint', value: row.values[p.name] };
@@ -81,7 +87,7 @@ export function stateCells(row, params) {
 
 // A parameter's values held from each of its events to the next (the last to `end`); equal neighbours joined.
 export function segments(list, name, end) {
-  const own = list.filter(e => e.param === name), out = [];
+  const own = list.flatMap(e => changesOf(e).filter(c => c[0] === name).map(c => ({ t: e.t, value: c[1] }))), out = [];
   own.forEach((e, k) => {
     const t1 = k + 1 < own.length ? own[k + 1].t : Math.max(end, e.t);
     const last = out.at(-1);
@@ -114,18 +120,26 @@ export function valText(v) {
   return String(v);
 }
 
-// `5.01 s · Vgt −0.5 → 0.25 V`; an on/off parameter `RF on`; a first event without its from.
-export function eventText(row, p) {
+// What an action set: `Vgt 0.5 V, RF on`, at most `most` of them.
+export function setText(set, byName, most = Infinity) {
+  const one = ([name, v]) => `${name} ${valText(v)}${typeof v === 'number' && byName?.get(name)?.unit ? ` ${byName.get(name).unit}` : ''}`;
+  return set.slice(0, most).map(one).join(', ') + (set.length > most ? ` +${set.length - most} more` : '');
+}
+
+// `5.01 s · Vgt −0.5 → 0.25 V`; an on/off parameter `RF on`; a first event without its from; an action
+// `park done: Vgt 0 V, RF off`.
+export function eventText(row, p, byName) {
   const unit = p?.unit ? ` ${p.unit}` : '';
+  if (row.set) return `${timeText(row.t)} s · ${row.param} ${valText(row.value)}${row.set.length ? `: ${setText(row.set, byName, 3)}` : ''}`;
   if (p?.kind === 'bool') return `${timeText(row.t)} s · ${row.param} ${valText(row.value)}`;
   return `${timeText(row.t)} s · ${row.param} ${row.first ? '' : `${valText(row.from)} → `}${valText(row.value)}${unit}`;
 }
 
-// E7: events.csv (`t_s,param,value`).
+// E7: events.csv (`t_s,param,value`). An action's row is followed by one for each controller it set.
 export function eventsCsv(list) {
   const q = t => (/[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t);
   const v = x => (typeof x === 'boolean' ? String(x) : typeof x === 'number' ? String(x) : x === null || x === undefined ? '' : q(String(x)));
-  return ['t_s,param,value', ...list.map(e => `${+e.t.toFixed(6)},${q(e.param)},${v(e.value)}`)].join('\n') + '\n';
+  return ['t_s,param,value', ...list.flatMap(e => changesOf(e).map(([name, value]) => `${+e.t.toFixed(6)},${q(name)},${v(value)}`))].join('\n') + '\n';
 }
 
 export const isTimePlot = p => !!p && !p.index && p.x === 'time';
@@ -162,6 +176,8 @@ export function initEvents(app) {
 }
 
 export const shownParams = app => app.ev.params.filter(p => !app.s.ev.off.includes(p.name));
+// An action holds no value, so it has no lane.
+const laneParams = app => shownParams(app).filter(p => p.kind !== 'action');
 export const shownRows = app => { const off = new Set(app.s.ev.off); return app.ev.rows.filter(r => !off.has(r.param)); };
 export const selectedRow = app => (app.ev && Number.isInteger(app.s.ev.sel) && !app.s.ev.off.includes(app.ev.rows[app.s.ev.sel]?.param) ? app.ev.rows[app.s.ev.sel] : null);
 
@@ -193,7 +209,7 @@ export function drawStrip(center, c, p) {
 // The event chip: `● t 5.01 s · Vgt −0.5 → 0.25 V`.
 export function chipHtml(app, row) {
   const p = app.ev.byName.get(row.param);
-  return `<i style="background:${p.color}"></i>t ${esc(eventText(row, p))}`;
+  return `<i style="background:${p.color}"></i><span>t ${esc(eventText(row, p, app.ev.byName))}</span>`;
 }
 
 // The point of a time line plot nearest the selected event, or null.
@@ -230,10 +246,11 @@ export function wireStrip(center, c) {
     const tip = h.s.querySelector('.ev-tip');
     h.s.style.cursor = h.row ? 'pointer' : '';
     if (!h.row) { tip.hidden = true; return; }
-    tip.textContent = eventText(h.row, app.ev.byName.get(h.row.param));
+    tip.textContent = eventText(h.row, app.ev.byName.get(h.row.param), app.ev.byName);
     tip.hidden = false;
     const x = c.gd._fullLayout.xaxis.l2p(h.row.t);
-    tip.style.left = `${Math.max(0, Math.min(h.r.width, x))}px`;
+    const half = tip.offsetWidth / 2, wide = 2 * half > h.r.width;             // kept over the strip
+    tip.style.left = `${wide ? h.r.width / 2 : Math.max(half, Math.min(h.r.width - half, x))}px`;
   });
   c.ev.addEventListener('pointerleave', e => { const t = e.target.closest?.('.ev-strip')?.querySelector('.ev-tip'); if (t) t.hidden = true; }, true);
   c.ev.addEventListener('click', e => {
@@ -261,11 +278,11 @@ export function laneHost(app, slots, narrow) {
 }
 
 export function lanesShown(app) {
-  return !!(app.ev && app.s.ev.lanes && shownParams(app).length && app.s.plots.some(isTimePlot));
+  return !!(app.ev && app.s.ev.lanes && laneParams(app).length && app.s.plots.some(isTimePlot));
 }
 
 export function lanesHeight(app) {
-  const n = shownParams(app).length;
+  const n = laneParams(app).length;
   return n ? n * LANE_H + (n - 1) * LANE_GAP : 0;
 }
 
@@ -290,6 +307,7 @@ export function drawLanes(center) {
   if (ok && sel) {
     const xa = ref.gd._fullLayout.xaxis;
     chipEl.style.left = `${xa._offset}px`;
+    chipEl.style.maxWidth = `${ref.area.clientWidth - xa._offset}px`;       // an action's text can be long
     chipEl.innerHTML = chipHtml(app, sel);
   }
   if (!show) { el.innerHTML = ''; return; }
@@ -299,7 +317,7 @@ export function drawLanes(center) {
   const L = xa._offset, W = xa._length;
   const r0 = Math.min(...xa.range), r1 = Math.max(...xa.range);
   const px = t => xa.l2p(Math.max(r0, Math.min(r1, t)));
-  el.innerHTML = shownParams(app).map((p, n) => {
+  el.innerHTML = laneParams(app).map((p, n) => {
     const segs = segments(app.ev.list, p.name, app.ev.end).filter(s => s.t1 >= r0 && s.t0 <= r1);
     let body = '', text = '', right = '';
     if (p.kind === 'number') {
@@ -403,7 +421,10 @@ function listHtml(app, rows) {
     const p = app.ev.byName.get(r.param), on = r.i === sel;
     const rep = !r.first && r.from === r.value;
     let vals;
-    if (p.kind === 'bool') vals = `<span class="ev-to ev-sw">${sw(r.value === true, p.color)}<span class="mono">${valText(r.value)}</span></span>`;
+    if (r.set) {
+      const did = r.set.length ? setText(r.set, app.ev.byName) : '', bad = r.value !== 'done';
+      vals = `<span class="ev-did mono" title="${esc(`${r.param} ${valText(r.value)}${did ? `: ${did}` : ''}`)}">${esc([bad || !did ? valText(r.value) : '', did].filter(Boolean).join(': '))}</span>`;
+    } else if (p.kind === 'bool') vals = `<span class="ev-to ev-sw">${sw(r.value === true, p.color)}<span class="mono">${valText(r.value)}</span></span>`;
     else {
       vals = (r.first ? '<span></span><span></span>' : `<span class="ev-from mono">${esc(valText(r.from))}</span><span class="ev-arrow">→</span>`) +
         `<span class="ev-to mono${rep ? ' rep' : ''}">${esc(valText(r.value))}</span><span class="ev-unit mono">${esc(p.unit || '')}</span>`;

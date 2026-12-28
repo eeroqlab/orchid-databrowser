@@ -261,6 +261,19 @@ Optional, monitors only. It is a YAML **list**, one entry per change, in time or
   value: G2
 ```
 
+**An action** (orchid's `bench.do`) is one entry for everything it did:
+
+```yaml
+- time: 1796615707.1
+  elapsed: 1.35
+  kind: action
+  param: park               # the action's name
+  value: done               # or failed
+  set: [[Vgt, 0.0], [RF, false]]    # the controllers it set, in order
+```
+
+The values in `set` count as changes of those controllers at the action's time (the last one of each).
+
 **Where an event sits on the time axis:** at `time − _time[0]` (seconds from the first sample), or at
 `elapsed` when `time` is missing.
 
@@ -268,6 +281,7 @@ Optional, monitors only. It is a YAML **list**, one entry per change, in time or
 - `bool`: every value is `true`/`false`. Drawn as on/off bands.
 - `text`: any value is a string. Drawn as labelled segments.
 - `number`: anything else. Drawn as steps.
+- An action has no lane: it holds no value.
 
 **A number parameter's unit** is the first of:
 1. a `unit` on one of its events;

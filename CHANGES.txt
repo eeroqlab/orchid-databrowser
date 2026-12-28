@@ -59,3 +59,7 @@ Changes
    file names are unchanged. A long procedure name is cut with "..." on one line in the right pane too, whole on hover.
 
 9. Browse, right pane: no text under the icon keys (Star, Copy, Python, Folder); their names are on hover.
+
+10. Plot page, events: the values an action sets (kind: action, "set" in events.yaml) now show in the controllers' lanes and
+   State columns, in the "from" of their next event, and in events.csv (a line for each after the action's). Before, they
+   were ignored, so a lane kept the old value. An action has no lane of its own any more; its row says what it set.

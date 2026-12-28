@@ -33,6 +33,7 @@ Stars and the list of roots are kept in `~/.orchid/databrowser/`. A run's thumbn
 
 - [docs/guide.md](docs/guide.md): both pages, the processing functions, options and files.
 - [docs/data-format.md](docs/data-format.md): what a run folder holds, and how to write one without orchid.
+- [docs/events-design.md](docs/events-design.md): how a monitor's events are drawn on the plots, and how to do the same in orchid's live viewer.
 
 ## Develop
 

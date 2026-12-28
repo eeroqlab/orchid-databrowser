@@ -27,6 +27,7 @@ EV = "2026-12-04/bluefors/0002"                       # monitor: current, phase,
 TEXT = "2026-12-04/bluefors/0004"                     # a copy of EV with a text parameter, Config
 PLAIN = "2026-12-03/bluefors/0001"                    # a monitor without events.yaml
 SWEEP = "2026-12-03/iceox/0001"                       # 1D sweep: current and phase against Vgt
+ACTIONS = "2026-12-04/bluefors/0011"                  # a monitor with actions that set controllers
 ONE_D = "2026-12-04/bluefors/0009"                    # a monitor of one scalar with events, as the runner writes it
 REOPEN = "2026-12-04/bluefors/0005"                   # a copy of EV for the reopen test (its workspace.json is written)
 COPY = ("2026-12-04/bluefors/0001", EV, "2026-12-04/iceox/0003", PLAIN, SWEEP)
@@ -70,6 +71,20 @@ def runner_monitor(root):
     write_monitor(root / ONE_D, 0.005 * n, {"current": {"unit": "nA", "values": vgt + 0.001 * (n + 1)}}, events=events)
 
 
+def action_monitor(root):
+    """Vgt set at 1 s; `park` at 2 s sets Vgt twice, RF and Vbg (which has no event of its own); Vgt again at 3 s;
+    `check` at 4 s fails and sets nothing. As orchid's runner writes them."""
+    n = np.arange(50)
+    write_monitor(root / ACTIONS, 0.1 * n, {"current": {"unit": "nA", "values": 0.01 * n}}, events=[(1.0, "Vgt", 0.5)])
+    path = root / ACTIONS / "events.yaml"
+    first = yaml.safe_load(path.read_text())[0]
+    at = lambda s: {"time": first["time"] + s - 1, "elapsed": float(s)}                  # noqa: E731
+    path.write_text(yaml.safe_dump([first,
+        {**at(2), "kind": "action", "param": "park", "value": "done", "duration": 0.1, "set": [["Vgt", 0.2], ["RF", False], ["Vbg", 1.5], ["Vgt", 0.0]]},
+        {**at(3), "param": "Vgt", "value": 0.4},
+        {**at(4), "kind": "action", "param": "check", "value": "failed", "error": "no", "set": []}]))
+
+
 @pytest.fixture(scope="module")
 def root(tmp_path_factory):
     root = tmp_path_factory.mktemp("events") / "data"
@@ -78,6 +93,7 @@ def root(tmp_path_factory):
     text_run(root)
     shutil.copytree(root / EV, root / REOPEN)
     runner_monitor(root)
+    action_monitor(root)
     for run in (EV, TEXT, REOPEN):
         (root / run / ".orchid").mkdir(exist_ok=True)
         (root / run / ".orchid" / "workspace.json").write_text(json.dumps(WS))
@@ -162,6 +178,24 @@ class TestServed:
         assert [p["name"] for p in ev["params"]] == ["Vgt", "RF"]
         assert (ev["params"][0]["unit"], ev["params"][0]["unit_from"]) == ("V", "2026-12-04/bluefors/0001")    # not in the run (E6)
         assert ev["params"][1]["kind"] == "bool" and all(e["t"] >= 0 for e in ev["list"])
+
+
+class TestActions:
+    def test_what_an_action_set_counts_for_the_controllers(self, client):
+        ev = run_json(client, ACTIONS)["events"]
+        assert [e.get("set") for e in ev["list"]] == [None, [["RF", False], ["Vbg", 1.5], ["Vgt", 0.0]], None, []]      # the last Vgt
+        assert [(p["name"], p["kind"], p["count"], p["min"], p["max"]) for p in ev["params"]] == [
+            ("Vgt", "number", 3, 0.0, 0.5), ("park", "action", 1, None, None), ("RF", "bool", 1, None, None),
+            ("Vbg", "number", 1, 1.5, 1.5), ("check", "action", 1, None, None)]
+        assert ev["count"] == 4 and ev["params"][0]["unit"] == "V"
+
+    def test_a_set_that_isnt_pairs_is_skipped(self, root, tmp_path):
+        from orchid_databrowser import events
+        from orchid_databrowser.runs import open_run
+        for bad in ("Vgt", [["Vgt"], 3, [1, 2]], None):
+            (tmp_path / "events.yaml").write_text(yaml.safe_dump([{"elapsed": 1.0, "kind": "action", "param": "park", "value": "done", "set": bad}]))
+            got = events.describe(str(tmp_path), open_run(root / ACTIONS))
+            assert got["list"][0]["set"] == [] and [p["name"] for p in got["params"]] == ["park"]
 
 
 # ── page ─────────────────────────────────────────────────────────────
@@ -299,6 +333,37 @@ class TestHelpers:
         assert got["csv"] == 't_s,param,value\n0.1444,Vgt,0.25\n0.3,RF,true\n1,Config,"a, ""b"""\n'
         assert got["tip"] == "5.01 s · Vgt −0.5 → 0.25 V" and got["first"] == "4.20 s · Vgt −0.5 V"
         assert got["bool"] == "5.20 s · RF on"
+
+
+@page
+class TestActionsOnThePage:
+    def test_state_segments_text_and_csv_apply_what_an_action_set(self, server, chrome):
+        got = helpers(server, chrome, """
+          const list = [{t: 1, param: 'Vgt', value: 0.5}, {t: 2, param: 'park', value: 'done', set: [['RF', false], ['Vgt', 0]]}, {t: 3, param: 'Vgt', value: 0.4}];
+          const rows = E.eventRows(list), ps = [{name: 'Vgt', kind: 'number'}, {name: 'park', kind: 'action'}, {name: 'RF', kind: 'bool'}];
+          const by = new Map([['Vgt', {unit: 'V'}]]);
+          return {seg: E.segments(list, 'Vgt', 5), at: E.stateAt(list, 1), from: rows[2].from, csv: E.eventsCsv(list),
+                  cells: rows.map(r => E.stateCells(r, ps).map(c => c.show + (c.value === undefined ? '' : ':' + c.value))),
+                  text: E.eventText(rows[1], ps[1], by), many: E.setText([['a', 1], ['b', 2], ['c', 3]], by, 2)}; """)
+        assert got["seg"] == [{"t0": 1, "t1": 2, "v": 0.5}, {"t0": 2, "t1": 3, "v": 0}, {"t0": 3, "t1": 5, "v": 0.4}]
+        assert got["at"] == {"Vgt": 0, "park": "done", "RF": False} and got["from"] == 0
+        assert got["cells"] == [["changed:0.5", "empty", "empty"], ["changed:0", "changed:done", "switch:false"], ["changed:0.4", "empty", "empty"]]
+        assert got["text"] == "2.00 s · park done: RF off, Vgt 0 V" and got["many"] == "a 1, b 2 +1 more"
+        assert got["csv"] == "t_s,param,value\n1,Vgt,0.5\n2,park,done\n2,RF,false\n2,Vgt,0\n3,Vgt,0.4\n"
+
+    def test_lanes_for_the_controllers_and_none_for_the_action(self, server, chrome):
+        state = {"plots": WS["plots"][:1], "layout": "single", "sel": 0, "panel": "events", "ev": {"sel": 1, "view": "list", "off": [], "lanes": True}}
+        got = flow(chrome, [("go", url(server, ACTIONS, state)), ("until", DRAWN), ("run", FRAME), ("until", """({
+          lanes: [...document.querySelectorAll('.ev-lane')].map(l => [l.querySelector('.ev-lane-name').textContent, l.querySelector('.ev-lane-range').textContent]),
+          steps: document.querySelector('.ev-lane path').getAttribute('d').split('H').length - 1, ticks: document.querySelectorAll('.ev-strip rect').length,
+          chips: [...document.querySelectorAll('.ev-chip')].map(c => c.textContent), did: [...document.querySelectorAll('.ev-did')].map(e => e.textContent),
+          chip: document.querySelector('.ev-echip').textContent, inside: document.querySelector('.ev-echip').getBoundingClientRect().right <= document.querySelector('.pane.center').getBoundingClientRect().right, froms: [...document.querySelectorAll('.ev-from')].map(e => e.textContent)})""")])
+        assert got["lanes"] == [["Vgt", "0 … 0.5 V"], ["RF", "on/off"], ["Vbg", "constant 1.5"]] and got["steps"] == 3
+        assert got["ticks"] == 5                                                 # 4 events, the selected one on white
+        assert got["chips"] == ["Vgt3", "park1", "RF1", "Vbg1", "check1"] and got["froms"] == ["0"]
+        assert got["did"] == ["RF off, Vbg 1.5, Vgt 0 V", "failed"]
+        assert got["inside"] is True
+        assert got["chip"] == "t 2.00 s · park done: RF off, Vbg 1.5, Vgt 0 V"
 
 
 @page
